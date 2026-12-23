@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import clientPromise from "@/lib/mongodb";
-import { buildCvPdf } from "@/lib/whatsappResumeBuilder";
-import { cleanCandidateFacts, normalizeCandidatePhone, writeCandidateCv } from "@/lib/cvWriting";
+import { buildCvPdf } from "@/lib/cvPdf";
+import { cleanCandidateFacts, generatedWording, normalizeCandidatePhone, writeCandidateCv } from "@/lib/cvWriting";
 
 export const runtime = "nodejs";
 
@@ -41,13 +41,13 @@ export async function POST(request) {
     await factsCollection.insertOne(factsDoc);
     await writingCollection.insertOne({ _id: id, candidateRecordId, preferences: facts.writingPreferences, createdAt: now, expiresAt: factsDoc.expiresAt });
     const wording = await writeCandidateCv(facts);
-    await generatedCollection.insertOne({ _id: id, candidateRecordId, wording: { objective: wording.objective, profile: wording.profile, achievements: wording.achievements }, provider: facts.writingPreferences.aiConsent && process.env.GEMINI_API_KEY ? "gemini-or-template-fallback" : "template", createdAt: new Date(), expiresAt: factsDoc.expiresAt });
+    await generatedCollection.insertOne({ _id: id, candidateRecordId, wording: generatedWording(wording), provider: wording.provider, createdAt: new Date(), expiresAt: factsDoc.expiresAt });
     const pdf = buildCvPdf(wording);
     await versions.insertOne({ _id: id, candidateRecordId, status: "draft", accessKey, pdf, filename: `${facts.candidate.fullName.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "CribMatch-CV"}.pdf`, createdAt: now, expiresAt: factsDoc.expiresAt });
     await jobs.updateOne({ idempotencyKey }, { $set: { status: "completed", versionId: id, accessKey, updatedAt: new Date(), completedAt: new Date() } });
     return Response.json({ id, key: accessKey });
-  } catch (error) {
-    console.error("[cv-builder] CV draft creation failed", error?.message || error);
+  } catch {
+    console.error("[cv-builder] CV draft creation failed");
     if (jobId) {
       try {
         const client = await clientPromise;

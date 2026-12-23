@@ -1,6 +1,9 @@
 import crypto from "crypto";
 import clientPromise from "@/lib/mongodb";
-import { candidateFactsFromFlowPayload, normalizeCandidatePhone, writeCandidateCv } from "@/lib/cvWriting";
+import { candidateFactsFromFlowPayload, generatedWording, normalizeCandidatePhone, writeCandidateCv } from "@/lib/cvWriting";
+
+import { buildCvPdf } from "@/lib/cvPdf";
+export { buildCvPdf };
 
 const GRAPH_VERSION = "v24.0";
 const MAX_ANSWER_LENGTH = 1800;
@@ -327,7 +330,7 @@ async function sendCvFlow(to) {
       type: "interactive",
       interactive: {
         type: "flow",
-        body: { text: "Fill in your details in this WhatsApp form. When you submit it, CribMatch will create a test CV PDF and send it here." },
+        body: { text: "Fill in your details in this WhatsApp form. When you submit it, CribMatch will create your CV as an A4 PDF and send it here." },
         action: { name: "flow", parameters: { flow_message_version: "3", flow_id: flowId, flow_cta: "Build my CV", flow_action: "navigate", flow_action_payload: { screen: process.env.WHATSAPP_CV_FLOW_ID ? "GOAL" : "CONTACT" } } },
       },
     }),
@@ -389,526 +392,6 @@ function commandText(text) {
   return String(text || "").trim().toLowerCase();
 }
 
-const HELVETICA_WIDTHS = [
-  278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278,
-  556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556,
-  1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778,
-  667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556,
-  333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556,
-  556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
-];
-
-function pdfPlainText(value) {
-  return String(value || "")
-    .replace(/\r\n?/g, "\n")
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[–—]/g, "-")
-    .replace(/[‘’]/g, "'")
-    .replace(/[“”]/g, '"')
-    .replace(/[^\x20-\x7E\n]/g, " ")
-    .split("\n")
-    .map((line) => line.replace(/[ \t]+/g, " ").trim())
-    .join("\n")
-    .trim();
-}
-
-function pdfText(value) {
-  return pdfPlainText(value).replace(/[\\()]/g, "\\$&");
-}
-
-function pdfTextWidth(value, size) {
-  return [...String(value || "")].reduce((width, character) => {
-    const code = character.charCodeAt(0);
-    return width + (HELVETICA_WIDTHS[code - 32] || 556) * size / 1000;
-  }, 0);
-}
-
-function splitWideWord(word, maxWidth, size) {
-  const pieces = [];
-  let piece = "";
-  for (const character of word) {
-    const candidate = piece + character;
-    if (piece && pdfTextWidth(candidate, size) > maxWidth) {
-      pieces.push(piece);
-      piece = character;
-    } else {
-      piece = candidate;
-    }
-  }
-  if (piece) pieces.push(piece);
-  return pieces;
-}
-
-function wrapPdfText(value, maxWidth, size) {
-  const paragraphs = pdfPlainText(value).split("\n");
-  const lines = [];
-  for (const paragraph of paragraphs) {
-    if (!paragraph) {
-      lines.push("");
-      continue;
-    }
-    let line = "";
-    for (const originalWord of paragraph.split(/\s+/)) {
-      const words = pdfTextWidth(originalWord, size) > maxWidth
-        ? splitWideWord(originalWord, maxWidth, size)
-        : [originalWord];
-      for (const word of words) {
-        const candidate = line ? `${line} ${word}` : word;
-        if (line && pdfTextWidth(candidate, size) > maxWidth) {
-          lines.push(line);
-          line = word;
-        } else {
-          line = candidate;
-        }
-      }
-    }
-    if (line) lines.push(line);
-  }
-  return lines;
-}
-
-function colorCommand(hex) {
-  const value = hex.replace("#", "");
-  const channels = [0, 2, 4].map((index) => (parseInt(value.slice(index, index + 2), 16) / 255).toFixed(3));
-  return `${channels.join(" ")} rg`;
-}
-
-async function polishResumeWithGemini(data) {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || process.env.GEMINI_CV_POLISH_ENABLED === "false") return data;
-
-  const primaryModel = process.env.GEMINI_MODEL || "gemini-3.1-flash-lite";
-  const fallbackModel = process.env.GEMINI_FALLBACK_MODEL || "gemini-3.5-flash-lite";
-  const models = [...new Set([primaryModel, fallbackModel])];
-  const redactIdentifiers = (value) => String(value || "")
-    .replace(/\b\d{2}-\d{6,7}[A-Z]\d{2}\b/gi, "[redacted identifier]")
-    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[redacted email]")
-    .replace(/\b(?:\+?\d[\d\s().-]{7,}\d)\b/g, "[redacted phone]");
-  const source = {
-    targetRole: data.targetRole,
-    profile: data.profile,
-    objective: data.objective,
-    expertise: data.expertise,
-    experience: data.experience,
-    achievements: data.achievements,
-    education: data.education,
-    certifications: data.certifications,
-    skills: data.skills,
-    technologies: data.technologies,
-    languages: data.languages,
-    projects: data.projects,
-    awards: data.awards,
-    volunteering: data.volunteering,
-  };
-  for (const [key, value] of Object.entries(source)) {
-    source[key] = Array.isArray(value) ? value.map(redactIdentifiers) : redactIdentifiers(value);
-  }
-  const prompt = [
-    "Improve the wording of this CV for the stated target role. Return only a JSON object with string fields profile, objective, and achievements.",
-    "Keep every claim grounded in the supplied text. Do not invent employers, dates, qualifications, metrics, duties, or skills. Preserve the meaning and scale of each achievement. Keep fields empty when the source is empty. Use clear, professional Zimbabwean/British English. Keep the profile concise (up to 100 words), objective up to 60 words, and achievements as concise bullet lines.",
-    "Do not include or infer personal contact details or identity information.",
-    JSON.stringify(source),
-  ].join("\n\n");
-
-  for (const model of models) {
-    try {
-      const response = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": apiKey,
-        },
-        body: JSON.stringify({ model, input: prompt, store: false }),
-        signal: AbortSignal.timeout(20000),
-      });
-      if (!response.ok) {
-        console.error("[cribmatch-cv-whatsapp] Gemini CV polish failed", model, response.status);
-        if (response.status === 401 || response.status === 403) break;
-        continue;
-      }
-      const result = await response.json();
-      const output = typeof result?.output_text === "string"
-        ? result.output_text
-        : (result?.steps || [])
-          .filter((step) => step?.type === "model_output")
-          .flatMap((step) => step.content || [])
-          .filter((part) => part?.type === "text" && typeof part.text === "string")
-          .map((part) => part.text)
-          .join("\n");
-      if (!output.trim()) continue;
-      const parsed = JSON.parse(output.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""));
-      return {
-        ...data,
-        profile: typeof parsed.profile === "string" && parsed.profile.trim() ? parsed.profile.trim() : data.profile,
-        objective: typeof parsed.objective === "string" ? parsed.objective.trim() : data.objective,
-        achievements: typeof parsed.achievements === "string" && parsed.achievements.trim() ? parsed.achievements.trim() : data.achievements,
-      };
-    } catch (error) {
-      console.error("[cribmatch-cv-whatsapp] Gemini CV polish unavailable", model, error?.message || error);
-    }
-  }
-  return data;
-}
-
-function buildSparseCvPdf(data) {
-  const pageWidth = 595;
-  const pageHeight = 842;
-  const sidebarWidth = 174;
-  const mainLeft = 202;
-  const mainRight = 555;
-  const mainWidth = mainRight - mainLeft;
-  const operations = [
-    "0.043 0.463 0.318 rg 0 0 174 842 re f",
-    "0.965 0.98 0.97 rg 174 0 421 828 re f",
-    "0.043 0.463 0.318 rg 174 828 421 14 re f",
-  ];
-  const addText = (value, { x, y, size = 10, font = "F1", color = "#24362d" }) => {
-    operations.push(`BT ${colorCommand(color)} /${font} ${size} Tf 1 0 0 1 ${x} ${y} Tm (${pdfText(value)}) Tj ET`);
-  };
-  const wrappedLines = (value, width, size) => String(value || "")
-    .replace(/\r\n?/g, "\n")
-    .split("\n")
-    .flatMap((paragraph) => paragraph ? wrapPdfText(paragraph, width, size) : [""]);
-  const drawSidebarText = (value, y, { size = 9, color = "#ffffff", font = "F1", gap = 12 } = {}) => {
-    for (const line of wrappedLines(value, 132, size)) {
-      if (line) addText(line, { x: 20, y, size, font, color });
-      y -= gap;
-    }
-    return y;
-  };
-  const drawSidebarLabel = (value, y) => {
-    addText(value.toUpperCase(), { x: 20, y, size: 8, font: "F2", color: "#b9e2d3" });
-    return y - 16;
-  };
-  const drawMainText = (value, y, { size = 10.5, color = "#34443c", font = "F1", width = mainWidth, x = mainLeft, gap = 15 } = {}) => {
-    for (const line of wrappedLines(value, width, size)) {
-      if (line) addText(line, { x, y, size, font, color });
-      y -= gap;
-    }
-    return y;
-  };
-  let sidebarY = 798;
-  const nameLines = wrappedLines(data.fullName || "Curriculum Vitae", 132, 21);
-  for (const line of nameLines) {
-    addText(line, { x: 20, y: sidebarY, size: 21, font: "F2", color: "#ffffff" });
-    sidebarY -= 25;
-  }
-  sidebarY -= 7;
-  operations.push(`0.72 0.88 0.81 RG 0.8 w 20 ${sidebarY} m 152 ${sidebarY} l S`);
-  sidebarY -= 25;
-  sidebarY = drawSidebarLabel("Contact", sidebarY);
-  const contactItems = [data.email, data.phone, data.location, data.links, data.dateOfBirth && `Date of birth: ${data.dateOfBirth}`, data.idNumber && `ID / passport: ${data.idNumber}`].filter(Boolean);
-  for (const item of contactItems) sidebarY = drawSidebarText(item, sidebarY, { size: 8.5, color: "#f4fbf7", gap: 12 }) - 5;
-  if (data.availability) {
-    sidebarY -= 7;
-    sidebarY = drawSidebarLabel("Availability", sidebarY);
-    sidebarY = drawSidebarText(data.availability, sidebarY, { size: 9, color: "#ffffff" });
-  }
-  addText("CRIBMATCH CV", { x: 20, y: 29, size: 8, font: "F2", color: "#b9e2d3" });
-
-  let y = 778;
-  addText("CURRICULUM VITAE", { x: mainLeft, y, size: 8, font: "F2", color: "#617268" });
-  y -= 37;
-  const roleLines = wrappedLines(data.targetRole || "Professional Profile", mainWidth, 23);
-  for (const line of roleLines) {
-    addText(line, { x: mainLeft, y, size: 23, font: "F2", color: "#10281d" });
-    y -= 28;
-  }
-  y -= 10;
-  const skillItems = [data.skills, data.practicalSkills]
-    .flatMap((value) => String(value || "").split(/[\n;]/))
-    .map((value) => pdfPlainText(value).replace(/^[-*]\s*/, ""))
-    .filter(Boolean);
-  const uniqueSkills = [...new Set(skillItems)];
-  const profile = data.profile || (uniqueSkills.length
-    ? `${data.targetRole || "Professional"} candidate with confirmed strengths in ${uniqueSkills.slice(0, 3).join(", ")}.`
-    : `${data.targetRole || "Professional"} candidate seeking an opportunity to apply their strengths and continue developing.`);
-  const drawSectionHeading = (title, sectionY) => {
-    addText(title.toUpperCase(), { x: mainLeft, y: sectionY, size: 9, font: "F2", color: "#0b7651" });
-    sectionY -= 9;
-    operations.push(`0.82 0.87 0.84 RG 0.55 w ${mainLeft} ${sectionY} m ${mainRight} ${sectionY} l S`);
-    return sectionY - 19;
-  };
-  y = drawSectionHeading("Professional profile", y);
-  y = drawMainText(profile, y, { size: 11.5, gap: 17 });
-  y -= 30;
-  let objectivePanel = null;
-  if (data.objective) {
-    const objectiveLines = wrappedLines(data.objective, mainWidth - 34, 11);
-    const hasOtherSections = Boolean(data.experience || data.achievements || data.education || data.certifications || data.skills || data.projects || data.practicalSkills || data.technologies || data.languages || data.awards || data.volunteering || data.references);
-    const panelHeight = Math.max(hasOtherSections ? 96 : 190, objectiveLines.length * 17 + 60);
-    const panelTop = y + 15;
-    objectivePanel = { panelHeight, panelTop, objectiveLines };
-    y = panelTop - panelHeight - 34;
-  }
-
-  const drawMainSection = (title, body) => {
-    if (!body) return;
-    y = drawSectionHeading(title, y);
-    y = drawMainText(body, y, { size: 10.5, gap: 15 });
-  };
-  const drawSkillChips = (title, values) => {
-    if (title === "Core skills" && values.length === 1) {
-      const cardBottom = y - 92;
-      operations.push(`1 1 1 rg ${mainLeft} ${cardBottom} ${mainWidth} 80 re f`);
-      operations.push(`0.043 0.463 0.318 rg ${mainLeft} ${cardBottom} 4 80 re f`);
-      addText("KEY SKILL", { x: mainLeft + 16, y: cardBottom + 55, size: 8, font: "F2", color: "#0b7651" });
-      const skillLines = wrappedLines(values[0], mainWidth - 32, 17);
-      skillLines.forEach((line, index) => addText(line, { x: mainLeft + 16, y: cardBottom + 28 - index * 20, size: 17, font: "F2", color: "#244438" }));
-      y = cardBottom - 20;
-      return;
-    }
-    y = drawSectionHeading(title, y);
-    let chipX = mainLeft;
-    for (const value of values) {
-      const chipWidth = Math.min(mainWidth, pdfTextWidth(value, 9) + 20);
-      if (chipX + chipWidth > mainRight) { y -= 29; chipX = mainLeft; }
-      operations.push(`1 1 1 rg ${chipX} ${y - 8} ${chipWidth} 21 re f`);
-      addText(value, { x: chipX + 10, y, size: 9, font: "F2", color: "#244438" });
-      chipX += chipWidth + 8;
-    }
-    y -= 28;
-  };
-  const coreSkills = [...new Set(String(data.skills || "").split(/[\n;]/).map((value) => pdfPlainText(value).replace(/^[-*]\s*/, "")).filter(Boolean))];
-  const practicalSkills = [...new Set(String(data.practicalSkills || "").split(/[\n;]/).map((value) => pdfPlainText(value).replace(/^[-*]\s*/, "")).filter(Boolean))];
-  const toolItems = [...new Set(String(data.technologies || "").split(/[\n;]/).map((value) => pdfPlainText(value).replace(/^[-*]\s*/, "")).filter(Boolean))];
-  const languageItems = [...new Set(String(data.languages || "").split(/[\n;]/).map((value) => pdfPlainText(value).replace(/^[-*]\s*/, "")).filter(Boolean))];
-  const sections = [
-    coreSkills.length && { type: "chips", title: "Core skills", values: coreSkills },
-    practicalSkills.length && { type: "chips", title: "Practical skills", values: practicalSkills },
-    toolItems.length && { type: "chips", title: "Tools and technology", values: toolItems },
-    languageItems.length && { type: "chips", title: "Languages", values: languageItems },
-    data.experience || data.achievements ? { type: "text", title: "Work experience", body: [data.experience, data.achievements].filter(Boolean).join("\n") } : null,
-    data.education && { type: "text", title: "Education", body: data.education },
-    data.certifications && { type: "text", title: "Certifications and training", body: data.certifications },
-    data.projects && { type: "text", title: "Selected projects", body: data.projects },
-    data.awards || data.volunteering || data.references ? { type: "text", title: "Additional details", body: [data.awards, data.volunteering, data.references].filter(Boolean).join("\n") } : null,
-  ].filter(Boolean);
-  const chipRows = (values) => {
-    let rows = 1;
-    let rowWidth = 0;
-    for (const value of values) {
-      const width = Math.min(mainWidth, pdfTextWidth(value, 9) + 20);
-      if (rowWidth && rowWidth + width > mainWidth) { rows += 1; rowWidth = 0; }
-      rowWidth += width + 8;
-    }
-    return rows;
-  };
-  const sectionHeights = sections.map((section) => section.type === "chips"
-    ? section.title === "Core skills" && section.values.length === 1 ? 112 : 56 + (chipRows(section.values) - 1) * 29
-    : 28 + wrappedLines(section.body, mainWidth, 10.5).length * 15);
-  let freeHeight = y - 74 - sectionHeights.reduce((total, height) => total + height, 0);
-  let sectionGap = sections.length ? Math.max(9, freeHeight / sections.length) : 0;
-  if (objectivePanel && freeHeight > 0) {
-    const desiredGap = sections.length ? Math.min(28, Math.max(18, freeHeight / sections.length)) : 0;
-    const extraPanelHeight = Math.max(0, freeHeight - desiredGap * sections.length);
-    objectivePanel.panelHeight += extraPanelHeight;
-    y -= extraPanelHeight;
-    freeHeight -= extraPanelHeight;
-    sectionGap = sections.length ? Math.max(9, freeHeight / sections.length) : 0;
-  }
-  if (objectivePanel) {
-    const { panelHeight, panelTop, objectiveLines } = objectivePanel;
-    const panelBottom = panelTop - panelHeight;
-    operations.push(`1 1 1 rg ${mainLeft - 10} ${panelBottom} ${mainWidth + 20} ${panelHeight} re f`);
-    operations.push(`0.043 0.463 0.318 rg ${mainLeft - 10} ${panelBottom} 4 ${panelHeight} re f`);
-    addText("CAREER OBJECTIVE", { x: mainLeft + 9, y: panelTop - 23, size: 8, font: "F2", color: "#0b7651" });
-    const objectiveTextY = panelTop - 45 - Math.max(0, (panelHeight - 62 - objectiveLines.length * 17) / 2);
-    drawMainText(data.objective, objectiveTextY, { size: 11, gap: 17, width: mainWidth - 34, x: mainLeft + 9 });
-  }
-  for (const section of sections) {
-    y -= sectionGap;
-    if (section.type === "chips") drawSkillChips(section.title, section.values);
-    else drawMainSection(section.title, section.body);
-  }
-  operations.push("0.82 0.87 0.84 RG 0.55 w 202 43 m 555 43 l S");
-  addText("Prepared with CribMatch CV", { x: 202, y: 28, size: 8, color: "#87948c" });
-  addText("Page 1 of 1", { x: 510, y: 28, size: 8, color: "#87948c" });
-
-  const regularFontId = 5;
-  const boldFontId = 6;
-  const stream = `${operations.join("\n")}\n`;
-  const objects = [
-    null,
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] /Resources << /Font << /F1 ${regularFontId} 0 R /F2 ${boldFontId} 0 R >> >> /Contents 4 0 R >>`,
-    `<< /Length ${Buffer.byteLength(stream, "ascii")} >>\nstream\n${stream}endstream`,
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
-  ];
-  let pdf = "%PDF-1.4\n% CribMatch CV\n";
-  const offsets = [0];
-  for (let id = 1; id < objects.length; id += 1) {
-    offsets[id] = Buffer.byteLength(pdf, "ascii");
-    pdf += `${id} 0 obj\n${objects[id]}\nendobj\n`;
-  }
-  const xrefOffset = Buffer.byteLength(pdf, "ascii");
-  pdf += `xref\n0 ${objects.length}\n0000000000 65535 f \n`;
-  for (let id = 1; id < objects.length; id += 1) pdf += `${String(offsets[id]).padStart(10, "0")} 00000 n \n`;
-  pdf += `trailer\n<< /Size ${objects.length} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
-  return Buffer.from(pdf, "ascii");
-}
-
-export function buildCvPdf(data) {
-  const sourceLines = [data.profile, data.objective, data.expertise, data.practicalSkills, data.experience, data.achievements, data.education, data.certifications, data.skills, data.technologies, data.languages, data.projects, data.awards, data.volunteering, data.references, data.availability]
-    .filter(Boolean)
-    .reduce((total, value) => total + wrapPdfText(value, 72, 10).length, 0);
-  if (sourceLines <= 12) return buildSparseCvPdf(data);
-  const pageWidth = 595;
-  const pageHeight = 842;
-  const left = 52;
-  const right = 543;
-  const contentWidth = right - left;
-  const footerLimit = 54;
-  const lineHeight = (size) => size * 1.42;
-  // Keep a real first A4 page even when the candidate only supplies contact details.
-  const pageOps = [[]];
-  let pageIndex = 0;
-  let y = 790;
-  const pushText = (text, { size = 10, font = "F1", color = "#24362d", x = left, baseline = y } = {}) => {
-    pageOps[pageIndex].push(`BT ${colorCommand(color)} /${font} ${size} Tf 1 0 0 1 ${x} ${baseline} Tm (${pdfText(text)}) Tj ET`);
-  };
-  const addPage = () => {
-    pageOps.push(["0.043 0.463 0.318 rg 0 828 595 6 re f"]);
-    pageIndex += 1;
-    y = 790;
-    const repeatedHeader = `${data.fullName || "Curriculum Vitae"}  |  ${data.targetRole || "Professional Profile"}`;
-    const repeatedSize = Math.min(9, contentWidth / Math.max(1, pdfTextWidth(repeatedHeader, 1)));
-    pushText(repeatedHeader, { size: Math.max(7, repeatedSize), font: "F2", color: "#617268" });
-    y -= 13;
-    pageOps[pageIndex].push(`0.043 0.463 0.318 RG 0.6 w ${left} ${y} m ${right} ${y} l S`);
-    y -= 17;
-  };
-  const ensureSpace = (height) => {
-    if (y - height < footerLimit) addPage();
-  };
-  const drawLine = (text, { size = 10, font = "F1", color = "#37483f", x = left, gap = lineHeight(size) } = {}) => {
-    ensureSpace(gap);
-    pushText(text, { size, font, color, x });
-    y -= gap;
-  };
-  const drawBlock = (value, { size = 11, color = "#37483f", font = "F1", after = 5 } = {}) => {
-    const sourceLines = String(value || "").replace(/\r\n?/g, "\n").split("\n");
-    for (const sourceLine of sourceLines) {
-      const cleanLine = pdfPlainText(sourceLine);
-      if (!cleanLine) {
-        y -= size * 0.42;
-        continue;
-      }
-      const bulletMatch = cleanLine.match(/^(?:[-*]|\d+[.)])\s+(.+)$/);
-      const bulletText = bulletMatch ? bulletMatch[1] : cleanLine;
-      const indent = bulletMatch ? 13 : 0;
-      const wrapped = wrapPdfText(bulletText, contentWidth - indent, size);
-      wrapped.forEach((line, index) => {
-        const rendered = bulletMatch && index === 0 ? `- ${line}` : line;
-        drawLine(rendered, { size, color, font, x: left + (bulletMatch && index > 0 ? indent : 0) });
-      });
-      y -= 1.5;
-    }
-    y -= after;
-  };
-  const drawLabel = (label, bodySize = 10) => {
-    ensureSpace(12 + lineHeight(bodySize) + 4);
-    drawLine(label.toUpperCase(), { size: 8, font: "F2", color: "#617268", gap: 12 });
-  };
-  const drawSection = (title) => {
-    ensureSpace(43);
-    y -= 2;
-    drawLine(title.toUpperCase(), { size: 10, font: "F2", color: "#0b7651", gap: 15 });
-    pageOps[pageIndex].push(`0.82 0.87 0.84 RG 0.55 w ${left} ${y + 2} m ${right} ${y + 2} l S`);
-    y -= 9;
-  };
-
-  pageOps[0].push("0.043 0.463 0.318 rg 0 828 595 14 re f");
-  const nameLines = wrapPdfText(data.fullName || "Curriculum Vitae", contentWidth, 25);
-  nameLines.forEach((line) => drawLine(line, { size: 25, font: "F2", color: "#10281d", gap: 31 }));
-  drawLine(data.targetRole || "Professional Profile", { size: 12, font: "F2", color: "#0b7651", gap: 18 });
-  const contact = [data.email, data.phone, data.location].filter(Boolean).join("  |  ");
-  if (contact) drawBlock(contact, { size: 9, color: "#617268", after: 2 });
-  if (data.links) drawBlock(data.links, { size: 9, color: "#617268", after: 3 });
-  const personalDetails = [
-    data.dateOfBirth && `Date of birth: ${data.dateOfBirth}`,
-    data.idNumber && `National ID / passport: ${data.idNumber}`,
-  ].filter(Boolean).join("  |  ");
-  if (personalDetails) drawBlock(personalDetails, { size: 9, color: "#617268", after: 3 });
-  pageOps[0].push(`0.82 0.87 0.84 RG 0.8 w ${left} ${y} m ${right} ${y} l S`);
-  y -= 12;
-
-  const renderSection = {
-    profile: () => {
-      if (!data.profile && data.sectionOrder) return;
-      drawSection("Professional profile");
-      drawBlock(data.profile);
-    },
-    objective: () => { if (data.objective) { drawSection("Career objective"); drawBlock(data.objective); } },
-    expertise: () => { if (data.expertise) { drawSection("Core expertise"); drawBlock(data.expertise); } },
-    practical: () => { if (data.practicalSkills) { drawSection("Practical skills"); drawBlock(data.practicalSkills); } },
-    experience: () => {
-      if (!data.experience && !data.achievements) return;
-      drawSection("Work Experience");
-      if (data.experience) { drawLabel("Roles and employers"); drawBlock(data.experience, { after: data.achievements ? 2 : 5 }); }
-      if (data.achievements) { drawLabel("Key duties and results"); drawBlock(data.achievements); }
-    },
-    education: () => { if (data.education && !/^skip$/i.test(data.education)) { drawSection("Education"); drawBlock(data.education); } },
-    certifications: () => { if (data.certifications) { drawSection("Certifications and training"); drawBlock(data.certifications); } },
-    skills: () => {
-      if (!data.skills && !data.technologies && !data.languages) return;
-      drawSection("Skills and tools");
-      if (data.skills) { drawLabel("Core skills"); drawBlock(data.skills, { color: "#24362d", after: data.technologies || data.languages ? 2 : 5 }); }
-      if (data.technologies) { drawLabel("Tools and technology"); drawBlock(data.technologies, { after: data.languages ? 2 : 5 }); }
-      if (data.languages) { drawLabel("Languages"); drawBlock(data.languages); }
-    },
-    projects: () => { if (data.projects) { drawSection("Selected projects"); drawBlock(data.projects); } },
-    additional: () => {
-      if (!data.awards && !data.volunteering && !data.references && !data.availability) return;
-      drawSection("Additional details");
-      if (data.awards) { drawLabel("Awards and honours"); drawBlock(data.awards, { after: data.volunteering || data.references ? 2 : 5 }); }
-      if (data.volunteering) { drawLabel("Community work"); drawBlock(data.volunteering, { after: data.references ? 2 : 5 }); }
-      if (data.references) { drawLabel("References"); drawBlock(data.references); }
-      if (data.availability) { drawLabel("Availability"); drawBlock(data.availability); }
-    },
-  };
-  const defaultOrder = ["profile", "objective", "expertise", "practical", "experience", "education", "certifications", "skills", "projects", "additional"];
-  for (const section of data.sectionOrder || defaultOrder) renderSection[section]?.();
-  for (let index = 0; index < pageOps.length; index += 1) {
-    pageOps[index].push(`0.82 0.87 0.84 RG 0.55 w ${left} 43 m ${right} 43 l S`);
-    pageOps[index].push(`BT ${colorCommand("#87948c")} /F1 8 Tf 1 0 0 1 ${left} 28 Tm (Prepared with CribMatch CV) Tj ET`);
-    const pageLabel = `Page ${index + 1} of ${pageOps.length}`;
-    const pageLabelX = right - pdfTextWidth(pageLabel, 8);
-    pageOps[index].push(`BT ${colorCommand("#87948c")} /F1 8 Tf 1 0 0 1 ${pageLabelX} 28 Tm (${pdfText(pageLabel)}) Tj ET`);
-  }
-
-  const regularFontId = 3 + pageOps.length * 2;
-  const boldFontId = regularFontId + 1;
-  const objects = [];
-  objects[1] = "<< /Type /Catalog /Pages 2 0 R >>";
-  const pageRefs = pageOps.map((_, index) => `${3 + index * 2} 0 R`).join(" ");
-  objects[2] = `<< /Type /Pages /Kids [${pageRefs}] /Count ${pageOps.length} >>`;
-  pageOps.forEach((operations, index) => {
-    const pageId = 3 + index * 2;
-    const contentId = pageId + 1;
-    const stream = `${operations.join("\n")}\n`;
-    objects[pageId] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] /Resources << /Font << /F1 ${regularFontId} 0 R /F2 ${boldFontId} 0 R >> >> /Contents ${contentId} 0 R >>`;
-    objects[contentId] = `<< /Length ${Buffer.byteLength(stream, "ascii")} >>\nstream\n${stream}endstream`;
-  });
-  objects[regularFontId] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>";
-  objects[boldFontId] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>";
-
-  let pdf = "%PDF-1.4\n% CribMatch CV\n";
-  const offsets = [0];
-  for (let id = 1; id < objects.length; id += 1) {
-    offsets[id] = Buffer.byteLength(pdf, "ascii");
-    pdf += `${id} 0 obj\n${objects[id]}\nendobj\n`;
-  }
-  const xrefOffset = Buffer.byteLength(pdf, "ascii");
-  pdf += `xref\n0 ${objects.length}\n0000000000 65535 f \n`;
-  for (let id = 1; id < objects.length; id += 1) pdf += `${String(offsets[id]).padStart(10, "0")} 00000 n \n`;
-  pdf += `trailer\n<< /Size ${objects.length} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
-  return Buffer.from(pdf, "ascii");
-}
-
 async function startDraft(phone) {
   await sendCvFlow(phone);
 }
@@ -947,8 +430,9 @@ function cleanFlowData(flowReply, senderPhone) {
   data.awards_1 = data.awards_1 || safeText(parsed.awards);
   data.volunteering_1 = data.volunteering_1 || safeText(parsed.volunteering);
   data.references_1 = data.references_1 || safeText(parsed.references);
-  data.experience = [data.experience_1, data.experience_2, data.experience_3].filter(Boolean).join("\n\n");
-  data.achievements = [data.achievements_1, data.achievements_2, data.achievements_3].filter(Boolean).join("\n\n");
+  data.jobs = [1, 2, 3].map((i) => ({
+    heading: data[`experience_${i}`], duties: data[`achievements_${i}`].split("\n").filter(Boolean),
+  })).filter((job) => job.heading || job.duties.length);
   data.education = [data.education_1, data.education_2, data.education_3].filter(Boolean).join("\n\n");
   data.certifications = [data.certifications_1, data.certifications_2, data.certifications_3].filter(Boolean).join("\n\n");
   data.projects = [data.projects_1, data.projects_2, data.projects_3].filter(Boolean).join("\n\n");
@@ -977,17 +461,17 @@ async function handleIncomingMessage(db, { id: inboundMessageId, from, text, flo
     const flowValues = parsedFlow?.data && typeof parsedFlow.data === "object" && !Array.isArray(parsedFlow.data)
       ? parsedFlow.data
       : parsedFlow;
-    if (flowValues && (flowValues.schemaVersion === 2 || flowValues.targetRoleId || flowValues.goal)) {
+    if (flowValues && (flowValues.schemaVersion === 2 || flowValues.targetRoleId || flowValues.goal || flowValues.facts)) {
       const sourceFacts = flowValues.facts || flowValues;
       structuredFacts = candidateFactsFromFlowPayload(sourceFacts);
       if (!structuredFacts.candidate.phone) structuredFacts.candidate.phone = from;
-      if (structuredFacts.candidate.fullName.length >= 3 && structuredFacts.goal.targetRole) data = await writeCandidateCv(structuredFacts);
+      if (structuredFacts.candidate.fullName.length >= 3 && structuredFacts.goal.targetRole && (!structuredFacts.candidate.email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(structuredFacts.candidate.email))) data = await writeCandidateCv(structuredFacts);
     } else data = cleanFlowData(flowValues, from);
     if (!data) {
       await sendText(from, "I couldn't read all the required fields. Send START to reopen the CV form and submit it again.");
       return;
     }
-    const pdfData = structuredFacts ? data : await polishResumeWithGemini(data);
+    const pdfData = data;
     const now = new Date();
     await db.collection("cv_whatsapp_submissions").insertOne({ phone: from, data: pdfData, createdAt: now, updatedAt: now });
     const filename = `${data.fullName.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "CribMatch-CV"}.pdf`;
@@ -999,12 +483,12 @@ async function handleIncomingMessage(db, { id: inboundMessageId, from, text, flo
       await db.collection("cv_generation_jobs").updateOne({ _id: inboundMessageId }, { $setOnInsert: { _id: inboundMessageId, channel: "whatsapp", status: "processing", createdAt: now }, $set: { updatedAt: now } }, { upsert: true });
       await db.collection("cv_candidate_facts").insertOne({ _id: candidateRecordId, versionId: id, candidatePhoneDigits: normalizeCandidatePhone(from), facts: structuredFacts, createdAt: now, expiresAt });
       await db.collection("cv_writing_preferences").insertOne({ _id: id, candidateRecordId, preferences: structuredFacts.writingPreferences, createdAt: now, expiresAt });
-      await db.collection("cv_generated_wording").insertOne({ _id: id, candidateRecordId, wording: { objective: pdfData.objective, profile: pdfData.profile, achievements: pdfData.achievements }, provider: structuredFacts.writingPreferences.aiConsent && process.env.GEMINI_API_KEY ? "gemini-or-template-fallback" : "template", createdAt: now, expiresAt });
+      await db.collection("cv_generated_wording").insertOne({ _id: id, candidateRecordId, wording: generatedWording(pdfData), provider: pdfData.provider, createdAt: now, expiresAt });
       await db.collection("cv_versions").insertOne({ _id: id, candidateRecordId, status: "draft", channel: "whatsapp", accessKey: crypto.randomBytes(32).toString("base64url"), phoneDigits: from, pdf, filename, createdAt: now, expiresAt });
       await db.collection("cv_generation_jobs").updateOne({ _id: inboundMessageId }, { $set: { status: "completed", versionId: id, updatedAt: new Date(), completedAt: new Date() } });
     }
     await sendPdf(from, pdf, filename, "Your CribMatch CV draft is ready to review.");
-    await sendActionButtons(from, "Your CV test PDF is attached. No payment is enabled yet.", [
+    await sendActionButtons(from, "Your CV is attached. You can build another CV or delete your saved details.", [
       { id: "START", title: "Make another CV" },
       { id: "DELETE", title: "Delete my data" },
     ]);
@@ -1058,8 +542,8 @@ export async function handleResumeWhatsAppWebhook(payload) {
     try {
       await handleIncomingMessage(db, message);
       processed += 1;
-    } catch (error) {
-      console.error("[cribmatch-cv-whatsapp] Flow handling failed", error?.message || error);
+    } catch {
+      console.error("[cribmatch-cv-whatsapp] Flow handling failed");
       await sendText(message.from, "I couldn't complete that step. Send START to reopen the CV form.").catch(() => {});
     }
   }

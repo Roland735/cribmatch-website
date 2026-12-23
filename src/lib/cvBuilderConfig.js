@@ -14,6 +14,12 @@ export const EXPERIENCE_TYPES = [
   { id: "other", title: "Other work or practical activity" },
 ];
 
+export const CV_TEMPLATES = [
+  { id: "classic", title: "Classic" },
+  { id: "modern", title: "Modern" },
+  { id: "compact", title: "Compact" },
+];
+
 export const ROLE_LIBRARY = [
   {
     id: "domestic_worker",
@@ -88,6 +94,12 @@ export const ROLE_LIBRARY = [
     skills: ["computer_literacy", "technical_support", "troubleshooting", "documentation", "basic_networking"],
   },
   {
+    id: "school_teacher",
+    title: "School teacher",
+    tasks: ["lesson_plans", "class_teaching", "marking_work", "learner_support", "progress_records", "school_clubs"],
+    skills: ["lesson_planning", "class_management", "assessment", "teaching_materials", "record_keeping"],
+  },
+  {
     id: "other",
     title: "Other",
     tasks: ["communication", "following_instructions", "teamwork", "organisation", "problem_solving"],
@@ -96,6 +108,12 @@ export const ROLE_LIBRARY = [
 ];
 
 export const TASK_LABELS = {
+  lesson_plans: "Planning lessons",
+  class_teaching: "Teaching classes",
+  marking_work: "Marking learners' work",
+  learner_support: "Supporting individual learners",
+  progress_records: "Recording learner progress",
+  school_clubs: "Supporting school clubs",
   household_cleaning: "Household cleaning",
   laundry: "Laundry",
   ironing: "Ironing",
@@ -168,6 +186,10 @@ export const TASK_LABELS = {
 };
 
 export const SKILL_LABELS = {
+  lesson_planning: "Lesson planning",
+  class_management: "Classroom management",
+  assessment: "Learner assessment",
+  teaching_materials: "Preparing teaching materials",
   cleaning: "Cleaning",
   laundry: "Laundry",
   ironing: "Ironing",
@@ -264,6 +286,7 @@ export function optionsForRole(roleId, source, labels) {
 export function createEmptyCandidateFacts() {
   return {
     schemaVersion: 2,
+    template: "classic",
     goal: {
       applicationType: "employment",
       targetRoleId: "other",

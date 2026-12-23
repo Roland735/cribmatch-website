@@ -1,7 +1,10 @@
 import {
   APPLICATION_TYPES, AWARDING_BODIES, EDUCATION_LEVELS, EDUCATION_STATUSES, EXPERIENCE_TYPES,
-  LANGUAGE_PROFICIENCIES, PERSONAL_QUALITY_OPTIONS, ROLE_LIBRARY, SKILL_LABELS, TASK_LABELS,
+  LANGUAGE_PROFICIENCIES, PERSONAL_QUALITY_OPTIONS, ROLE_LIBRARY as WEB_ROLE_LIBRARY, SKILL_LABELS, TASK_LABELS,
 } from "./cvBuilderConfig.js";
+
+// Keep the published WhatsApp choices stable when web roles are added.
+const ROLE_LIBRARY = WEB_ROLE_LIBRARY.filter(({ id }) => id !== "school_teacher");
 
 const optionRows = (items) => items.map(({ id, title }) => ({ id, title }));
 const input = (type, name, label, options = {}) => {

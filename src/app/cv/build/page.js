@@ -3,14 +3,15 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import {
-  APPLICATION_TYPES, AWARDING_BODIES, EDUCATION_LEVELS, EDUCATION_STATUSES, EXPERIENCE_TYPES,
+  CV_TEMPLATES, APPLICATION_TYPES, AWARDING_BODIES, EDUCATION_LEVELS, EDUCATION_STATUSES, EXPERIENCE_TYPES,
   LANGUAGE_PROFICIENCIES, PERSONAL_QUALITY_OPTIONS, ROLE_LIBRARY, SKILL_LABELS, TASK_LABELS, getRoleConfig,
 } from "@/lib/cvBuilderConfig";
 
 const stageNames = ["Your goal", "Contact details", "Experience", "Education and training", "Skills and useful extras", "Check your details"];
 const emptyWork = () => ({ role: "", employer: "", startDate: "", endDate: "", current: false, tasks: [], otherTasks: "", achievement: "", achievementMode: "write_for_me" });
-const emptyEducation = () => ({ level: "", title: "", institution: "", status: "completed", awardingBody: "", startYear: "", endYear: "", subjects: "", results: "", coursework: "" });
+const emptyEducation = () => ({ level: "", title: "", institution: "", status: "", awardingBody: "", startYear: "", endYear: "", subjects: "", results: "", coursework: "" });
 const emptyFacts = {
+  template: "classic",
   goal: { applicationType: "employment", targetRoleId: "other", targetRole: "", targetField: "", attachmentStartDate: "", attachmentDuration: "" },
   candidate: { fullName: "", phone: "", email: "", town: "", suburb: "", website: "" }, experienceTypes: [], workExperience: [emptyWork()], practicalTasks: [], education: [emptyEducation()],
   selectedSkills: [], otherSkills: [""], personalQualities: [], languages: [{ name: "", proficiency: "" }], availability: "", projects: [], volunteering: "", awards: "", references: "",
@@ -91,9 +92,10 @@ export default function CvBuildPage() {
       {stage < 6 && <div className="mt-7" aria-label={`Stage ${stage + 1} of 6`}><div className="flex justify-between text-xs font-semibold text-slate-600"><span>Stage {stage + 1} of 6</span><span>{stageNames[stage]}</span></div><div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-emerald-700 transition-all" style={{ width: `${((stage + 1) / 6) * 100}%` }} /></div></div>}
       <div className="mt-6 space-y-5">
         {stage === 0 && <>{sectionCard(stageNames[stage], <>
+          {select("CV design", facts.template, (v) => update(["template"], v), CV_TEMPLATES)}
           {select("What are you preparing your CV for?", facts.goal.applicationType, (value) => update(["goal", "applicationType"], value), APPLICATION_TYPES)}
           {select("What job or field are you applying for?", facts.goal.targetRoleId, setRole, ROLE_LIBRARY)}
-          {facts.goal.targetRoleId === "other" && input("Job title or field", facts.goal.targetRole, (value) => update(["goal", "targetRole"], value), { required: true, maxLength: 100, placeholder: "For example, farm worker" })}
+          {["other", "school_teacher"].includes(facts.goal.targetRoleId) && input("Job title or field", facts.goal.targetRole, (value) => update(["goal", "targetRole"], value), { required: true, maxLength: 100, placeholder: "For example, farm worker" })}
           {facts.goal.applicationType !== "employment" && <>{input("Attachment or internship field", facts.goal.targetField, (value) => update(["goal", "targetField"], value), { placeholder: "Optional" })}<div className="grid gap-4 sm:grid-cols-2">{input("Available start date", facts.goal.attachmentStartDate, (value) => update(["goal", "attachmentStartDate"], value), { type: "date" })}{input("Required duration", facts.goal.attachmentDuration, (value) => update(["goal", "attachmentDuration"], value), { placeholder: "For example, 6 months" })}</div></>}
           <p className="text-sm font-semibold">Which kinds of experience have you had? <span className="font-normal text-slate-500">Select all that apply.</span></p>{checkList(EXPERIENCE_TYPES, facts.experienceTypes, (id) => toggle(["experienceTypes"], id))}
         </>)}</>}
@@ -102,12 +104,14 @@ export default function CvBuildPage() {
           {input("Full name", facts.candidate.fullName, (value) => update(["candidate", "fullName"], value), { required: true, autoComplete: "name" })}
           <div className="grid gap-4 sm:grid-cols-2">{input("Phone number", facts.candidate.phone, (value) => update(["candidate", "phone"], value), { required: true, type: "tel", autoComplete: "tel" })}{input("Email address (optional)", facts.candidate.email, (value) => update(["candidate", "email"], value), { type: "email", autoComplete: "email" })}</div>
           <div className="grid gap-4 sm:grid-cols-2">{input("Town or city (optional)", facts.candidate.town, (value) => update(["candidate", "town"], value), { autoComplete: "address-level2" })}{input("Suburb (optional)", facts.candidate.suburb, (value) => update(["candidate", "suburb"], value))}</div>
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={facts.candidate.includeIdentity === true} onChange={(e) => update(["candidate", "includeIdentity"], e.target.checked)} />Include my birth date or ID on this CV</label>
+          {facts.candidate.includeIdentity && <div className="grid gap-4 sm:grid-cols-2">{input("Date of birth (optional)", facts.candidate.dateOfBirth, (v) => update(["candidate", "dateOfBirth"], v), { type: "date" })}{input("National ID or passport (optional)", facts.candidate.idNumber, (v) => update(["candidate", "idNumber"], v))}</div>}
           {input("LinkedIn or website (optional)", facts.candidate.website, (value) => update(["candidate", "website"], value), { type: "url", placeholder: "https://" })}
           <p className="text-sm text-slate-600">Date of birth and national ID are not requested. Add them only if a specific employer requires them.</p>
         </>)}
 
         {stage === 2 && <>{sectionCard(stageNames[stage], <>
-          <p className="text-sm text-slate-600">Only describe work or activities you actually did. Role-based task suggestions start unticked.</p>
+          <p className="text-sm text-slate-600">{facts.goal.targetRoleId === "school_teacher" ? "Include the school, subjects and grades or forms for each teaching role. Describe teaching practice as a placement." : "Describe work or activities you actually did."}</p>
           {facts.workExperience.map((item, index) => <div key={index} className="space-y-4 rounded-xl border border-slate-200 bg-white p-4">
             <div className="flex items-center justify-between"><h3 className="font-semibold">Work or practical experience {index + 1}</h3>{facts.workExperience.length > 1 && <button type="button" onClick={() => update(["workExperience"], facts.workExperience.filter((_, i) => i !== index))} className="text-sm text-red-700">Remove</button>}</div>
             <div className="grid gap-4 sm:grid-cols-2">{input("Role or activity", item.role, (v) => update(["workExperience", index, "role"], v), { placeholder: "For example, shop assistant" })}{input("Employer or organisation", item.employer, (v) => update(["workExperience", index, "employer"], v), { placeholder: "Optional for household or personal work" })}</div>
@@ -115,15 +119,16 @@ export default function CvBuildPage() {
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={item.current} onChange={(e) => update(["workExperience", index, "current"], e.target.checked)} className="accent-emerald-700" />I still do this</label>
             <p className="text-sm font-semibold">Which tasks did you actually do in this role? <span className="font-normal text-slate-500">Select only true items.</span></p>
             {checkList(roleConfig.tasks.map((id) => ({ id, title: TASK_LABELS[id] || id })), item.tasks, (id) => update(["workExperience", index, "tasks"], item.tasks.includes(id) ? item.tasks.filter((task) => task !== id) : [...item.tasks, id]))}
+            {facts.goal.targetRoleId === "school_teacher" && input("Subjects and classes taught", item.classes, (v) => update(["workExperience", index, "classes"], v))}
             {input("Add another task (optional)", item.otherTasks, (v) => update(["workExperience", index, "otherTasks"], v), { placeholder: "Describe any task not listed" })}
             <label className={labelClass}>Achievement or result (optional)
               <div className="mt-2 flex flex-wrap gap-4 text-sm font-normal"><label><input type="radio" checked={item.achievementMode === "write_for_me"} onChange={() => update(["workExperience", index, "achievementMode"], "write_for_me")} className="mr-2 accent-emerald-700" />Help me write it</label><label><input type="radio" checked={item.achievementMode === "manual"} onChange={() => update(["workExperience", index, "achievementMode"], "manual")} className="mr-2 accent-emerald-700" />I’ll write it</label></div>
-              {item.achievementMode === "manual" && <textarea className={fieldClass} rows={3} value={item.achievement} onChange={(e) => update(["workExperience", index, "achievement"], e.target.value)} placeholder="Only include a result you can confirm." />}
+              <textarea className={fieldClass} rows={3} value={item.achievement} onChange={(e) => update(["workExperience", index, "achievement"], e.target.value)} placeholder="Only include a result you can confirm." />
             </label>
           </div>)}
           <button type="button" onClick={() => add("workExperience", emptyWork)} className="rounded-lg border border-emerald-800 px-4 py-2 text-sm font-semibold text-emerald-900">＋ Add another experience</button>
         </>)}
-        {sectionCard("Practical abilities (optional)", <><p className="text-sm text-slate-600">If you have no work history, select tasks you can confidently do. These appear as Practical Skills, not work experience.</p>{checkList(roleConfig.tasks.map((id) => ({ id, title: TASK_LABELS[id] || id })), facts.practicalTasks, (id) => toggle(["practicalTasks"], id))}</>)}</>}
+        {sectionCard("Practical abilities (optional)", <><p className="text-sm text-slate-600">If you have no work history, select tasks you can confidently do. These appear as Practical Skills, not work experience.</p>{checkList(roleConfig.tasks.map((id) => ({ id, title: TASK_LABELS[id] || id })), facts.practicalTasks, (id) => toggle(["practicalTasks"], id))}{input("Practical experience or teaching placement", facts.practicalActivity, (v) => update(["practicalActivity"], v))}</>)}</>}
 
         {stage === 3 && sectionCard(stageNames[stage], <>
           <p className="text-sm text-slate-600">List what you actually studied. Incomplete and current studies are welcome. Do not enter results you have not received.</p>
@@ -145,6 +150,8 @@ export default function CvBuildPage() {
           <div className="space-y-3"><p className="text-sm font-semibold">Add another skill (optional)</p>{facts.otherSkills.map((skill, index) => <div key={index} className="flex gap-3">{input(`Additional skill ${index + 1}`, skill, (v) => update(["otherSkills", index], v), { placeholder: "One skill per entry" })}{facts.otherSkills.length > 1 && <button type="button" onClick={() => update(["otherSkills"], facts.otherSkills.filter((_, i) => i !== index))} className="mt-7 text-sm text-red-700">Remove</button>}</div>)}<button type="button" onClick={() => update(["otherSkills"], [...facts.otherSkills, ""])} className="rounded-lg border border-emerald-800 px-4 py-2 text-sm font-semibold text-emerald-900">＋ Add another skill</button></div>
           <p className="text-sm font-semibold">Which qualities describe you? <span className="font-normal text-slate-500">Choose only those that are true.</span></p>{checkList(PERSONAL_QUALITY_OPTIONS, facts.personalQualities, (id) => toggle(["personalQualities"], id))}
           <div className="space-y-3"><p className="text-sm font-semibold">Languages <span className="font-normal text-slate-500">(optional, add each separately)</span></p>{facts.languages.map((item, index) => <div key={index} className="grid gap-3 sm:grid-cols-[1fr_1fr_auto]">{input("Language", item.name, (v) => update(["languages", index, "name"], v), { placeholder: "Shona" })}{select("Proficiency", item.proficiency, (v) => update(["languages", index, "proficiency"], v), LANGUAGE_PROFICIENCIES)}{facts.languages.length > 1 && <button type="button" onClick={() => update(["languages"], facts.languages.filter((_, i) => i !== index))} className="text-sm text-red-700">Remove</button>}</div>)}<button type="button" onClick={() => add("languages", () => ({ name: "", proficiency: "" }))} className="rounded-lg border border-emerald-800 px-4 py-2 text-sm font-semibold text-emerald-900">＋ Add another language</button></div>
+          {input("Tools and technologies (optional)", facts.technologies, (v) => update(["technologies"], v))}
+          {input("Certifications and training (optional)", facts.certifications, (v) => update(["certifications"], v))}
           {input("Availability (optional)", facts.availability, (v) => update(["availability"], v), { placeholder: "For example, available immediately" })}
           <details className="rounded-xl border border-slate-200 bg-white p-4"><summary className="cursor-pointer font-semibold">Optional projects, awards, volunteering and references</summary><div className="mt-4 space-y-4"><div className="space-y-3"><p className="text-sm font-semibold">Projects you completed</p>{facts.projects.map((project, index) => <div key={index} className="space-y-2 rounded-lg border border-slate-200 p-3">{input(`Project ${index + 1} name`, project.name, (v) => update(["projects", index, "name"], v))}{input("What did you do?", project.description, (v) => update(["projects", index, "description"], v))}{facts.projects.length > 1 && <button type="button" onClick={() => update(["projects"], facts.projects.filter((_, i) => i !== index))} className="text-sm text-red-700">Remove project</button>}</div>)}<button type="button" onClick={() => add("projects", () => ({ name: "", description: "", mode: "write_for_me" }))} className="rounded-lg border border-emerald-800 px-4 py-2 text-sm font-semibold text-emerald-900">＋ Add another project</button></div>{input("Awards or recognition (optional)", facts.awards, (v) => update(["awards"], v))}{input("Volunteering or community work (optional)", facts.volunteering, (v) => update(["volunteering"], v))}{input("Referees (optional)", facts.references, (v) => update(["references"], v), { placeholder: "Enter only with their permission" })}</div></details>
         </>)}

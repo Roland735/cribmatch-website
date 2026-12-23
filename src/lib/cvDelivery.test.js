@@ -1,0 +1,225 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
+import { CV_FLOW_V2_JSON } from "./cvWhatsAppFlowV2";
+import { buildCvPdf } from "./cvPdf";
+import { cleanCandidateFacts, candidateFactsFromFlowPayload, writeCandidateCv } from "./cvWriting";
+
+const db = vi.hoisted(() => ({ collection: vi.fn() }));
+vi.mock("@/lib/mongodb", () => ({ default: Promise.resolve({ db: () => db }) }));
+import { handleResumeWhatsAppWebhook } from "./whatsappResumeBuilder";
+import { POST as generateWebCv } from "@/app/api/cv/generate/route";
+
+const teacher = {
+  fullName: "Rudo Moyo", phone: "0770000000", location: "Gweru", targetRoleId: "school_teacher",
+  targetRole: "Secondary school mathematics teacher", applicationType: "employment", template: "modern",
+  experience_1: "Mathematics teacher", employer_1: "Example Secondary School", classes_1: "Form 3 Mathematics",
+  startDate_1: "2021", current_1: true, workTasks_1_school_teacher: ["lesson_plans", "marking_work"],
+  result_1: "I prepared 12 revision worksheets", add_experience_2: true,
+  experience_2: "Teaching assistant", employer_2: "Example Primary School", startDate_2: "2019", endDate_2: "2020",
+  classes_2: "Grade 6 Mathematics", manualDuties_2: true, achievements_2: "I ran the Friday maths club.",
+  education_1: "Diploma in Education", institution_1: "Example Teachers' College", educationEndYear_1: "2018",
+  educationStatus_1: "completed", skillSuggestions_school_teacher: ["assessment", "class_management"],
+  languages_1: "Shona and English", availability: "One month's notice",
+};
+
+const sparse = {
+  fullName: "Tariro Dube", phone: "0770000001", targetRoleId: "school_teacher", targetRole: "Primary school teacher",
+  applicationType: "internship", targetField: "primary education", projects_1: "Reading circle", projectsDescription_1: "I helped with a reading circle at school",
+  skills_1: "Reading aloud", languages_1: "Shona", template: "classic",
+};
+
+const student = {
+  fullName: "Tendai Ncube", targetRoleId: "administration", targetRole: "Records assistant", phone: "0770000002",
+  applicationType: "industrial_attachment", targetField: "Records management", attachmentStartDate: "2027-01-04",
+  attachmentDuration: "Six months", education_1: "Diploma in Records Management", institution_1: "Example College",
+  educationStatus_1: "current", educationEndYear_1: "2027", educationCoursework_1: "Document classification",
+  projects_1: "Archive index", projectsDescription_1: "I created a subject index for a class archive",
+  certifications_1: "Introductory cataloguing", technologies_1: "Spreadsheets", practicalActivity: "I organised class files",
+  volunteering: "I helped at a library", template: "compact",
+};
+
+// Replay the exported navigation payloads rather than injecting the final facts directly.
+function completeForm(answers) {
+  let screen = CV_FLOW_V2_JSON.screens[0];
+  let data = {};
+  while (screen) {
+    const components = screen.layout.children[0].children;
+    const action = components.at(-1)["on-click-action"];
+    const names = new Set();
+    function visit(items) {
+      for (const item of items) {
+        if (item.name) names.add(item.name);
+        if (item.then) visit(item.then);
+      }
+    }
+    visit(components);
+    const payload = {};
+    for (const [key, reference] of Object.entries(action.payload)) {
+      const [, source, id] = reference.match(/^\$\{(form|data)\.(\w+)\}$/);
+      expect(source === "form" ? names.has(id) : Object.hasOwn(screen.data, id)).toBe(true);
+      payload[key] = (source === "form" ? answers : data)[id];
+    }
+    if (action.name === "complete") return payload;
+    data = payload;
+    screen = CV_FLOW_V2_JSON.screens.find((s) => s.id === action.next.name);
+  }
+  throw Error("Flow never submitted");
+}
+
+async function readPdf(bytes, sample) {
+  if (process.env.CV_REVIEW_DIR) writeFileSync(join(process.env.CV_REVIEW_DIR, sample + ".pdf"), bytes);
+  const pdf = await getDocument({ data: Uint8Array.from(bytes), useSystemFonts: true }).promise;
+  const pages = [];
+  try {
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      expect(page.view[2]).toBeCloseTo(595.28, 1);
+      expect(page.view[3]).toBeCloseTo(841.89, 1);
+      const content = await page.getTextContent();
+      for (const item of content.items.filter((item) => item.str?.trim())) {
+        expect(item.transform[4]).toBeGreaterThan(35);
+        expect(item.transform[4] + item.width).toBeLessThan(560);
+        expect(item.transform[5]).toBeGreaterThan(24);
+      }
+      pages.push(content.items.map((item) => item.str).join(" ").replace(/\s+/g, " "));
+    }
+  } finally { await pdf.destroy(); }
+  return pages;
+}
+
+beforeEach(() => {
+  vi.stubEnv("GEMINI_API_KEY", "");
+  vi.stubEnv("WHATSAPP_API_TOKEN", "test");
+  vi.stubEnv("WHATSAPP_PHONE_NUMBER_ID", "123");
+  vi.stubEnv("WHATSAPP_BUSINESS_ACCOUNT_ID", "456");
+  vi.stubEnv("WHATSAPP_CV_FLOW_ID", "");
+});
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+
+function storage() {
+  const rows = {};
+  db.collection.mockImplementation((name) => ({
+    createIndex: vi.fn(async () => {}), updateOne: vi.fn(async () => {}), findOne: vi.fn(async () => null),
+    insertOne: async (row) => { (rows[name] ||= []).push(row); },
+  }));
+  return rows;
+}
+function webhook(message) {
+  return { entry: [{ changes: [{ value: { messages: [{ from: "263770000000", ...message }] } }] }] };
+}
+
+describe("WhatsApp CV delivery", () => {
+  it("preserves the original structured Flow asset", () => {
+    expect(JSON.parse(readFileSync("cribmatch-full-cv-builder-v2.flow.json", "utf8"))).toEqual(CV_FLOW_V2_JSON);
+  });
+  it.each([["teacher", {
+    ...teacher, targetRoleId: "other",
+    otherTasks_1: "Taught Form 3 Mathematics\nPlanned lessons", manualDuties_1: true, achievements_1: "Prepared 12 revision worksheets",
+    otherTasks_2: "Supported Grade 6 Mathematics", education_1: "Diploma in Education, Example Teachers' College",
+  }], ["short", sparse], ["legacy", {
+    fullName: "Older Applicant", targetRole: "Teacher", experience_1: "School A", achievements_1: "Ran chess club",
+    experience_2: "School B", achievements_2: "Taught reading", profile: "My original summary.",
+  }]])("returns the %s applicant's searchable A4 PDF to the sender", async (name, answers) => {
+    const rows = storage(), messages = [];
+    let uploaded;
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      expect(url).toContain("graph.facebook.com");
+      if (url.includes("/flows?")) return Response.json({ data: [] });
+      if (url.endsWith("/flows")) {
+        expect(init.body.get("name")).toBe("CribMatch Full CV Builder");
+        expect(JSON.parse(init.body.get("flow_json")).screens[0].id).toBe("CONTACT");
+        return Response.json({ id: "published_flow" });
+      }
+      if (url.endsWith("/media")) {
+        const file = init.body.get("file");
+        expect(file.type).toBe("application/pdf");
+        uploaded = Buffer.from(await file.arrayBuffer());
+        return Response.json({ id: "cv_media" });
+      }
+      messages.push(JSON.parse(init.body));
+      return Response.json({ messages: [{ id: "message" }] });
+    }));
+    expect(await handleResumeWhatsAppWebhook(webhook({ id: "start", text: { body: "START" } }))).toEqual({ processed: 1 });
+    expect(messages[0].interactive.action.parameters.flow_action_payload.screen).toBe("CONTACT");
+    const submitted = name === "legacy" ? answers : completeForm(answers);
+    expect(await handleResumeWhatsAppWebhook(webhook({ id: "complete", interactive: { nfm_reply: { response_json: JSON.stringify(submitted) } } }))).toEqual({ processed: 1 });
+    expect(messages.find((msg) => msg.type === "document")).toMatchObject({ to: "263770000000", document: { id: "cv_media" } });
+    const text = (await readPdf(uploaded, name)).join(" ");
+    expect(text).toContain(answers.fullName);
+    if (name === "teacher") {
+      expect(text).toMatch(/Example Secondary School.*Form 3 Mathematics.*Planned lessons.*12 revision worksheets.*Example Primary School.*Grade 6 Mathematics.*I ran the Friday maths club/);
+      expect(text).toContain("Example Teachers' College");
+      expect(text).not.toContain("school clubs");
+    } else if (name === "short") {
+      expect(text).toContain("Helped with a reading circle at school.");
+      expect(text).toContain("Reading circle");
+      expect(rows.cv_candidate_facts[0].facts.workExperience).toEqual([]);
+      expect(text).not.toMatch(/lesson planning|excellent|references/i);
+    } else {
+      expect(text).toMatch(/My original summary.*School A.*Ran chess club.*School B.*Taught reading/);
+    }
+    if (name !== "legacy") {
+      expect(rows.cv_versions[0].pdf).toEqual(uploaded);
+      expect(rows.cv_generated_wording[0].provider).toBe("template");
+    }
+  });
+});
+
+describe("web PDFs and grounded writing", () => {
+  it("generates an attachment CV through the web API", async () => {
+    const rows = storage();
+    const facts = candidateFactsFromFlowPayload(student);
+    const result = await generateWebCv(new Request("http://localhost/api/cv/generate", { method: "POST", body: JSON.stringify({ facts }) }));
+    expect(result.status).toBe(200);
+    const text = (await readPdf(rows.cv_versions[0].pdf, "attachment")).join(" ");
+    expect(text).toMatch(/industrial attachment in Records management.*Education.*Example College.*expected 2027.*Document classification.*Archive index.*Created a subject index/i);
+    for (const value of ["2027-01-04", "Six months", "Introductory cataloguing", "Spreadsheets", "Organised class files", "Helped at a library"]) expect(text).toContain(value);
+  });
+  it("retains every numbered duty across page breaks", async () => {
+    const facts = cleanCandidateFacts({
+      candidate: { fullName: "Rudo Moyo" }, goal: { targetRoleId: "school_teacher" },
+      workExperience: Array.from({ length: 5 }, (_, job) => ({
+        role: "Science teacher", employer: "Example School " + (job + 1),
+        otherTasks: Array.from({ length: 8 }, (_, i) => `Prepared materials for practical lesson ${job + 1}.${i + 1}`).join("\n"),
+      })), references: "Final referee supplied", template: "classic",
+    });
+    const pages = await readPdf(buildCvPdf(await writeCandidateCv(facts)), "long");
+    expect(pages.length).toBeGreaterThan(1);
+    const text = pages.join(" ");
+    let previous = -1;
+    for (let job = 1; job <= 5; job++) {
+      for (const phrase of ["Example School " + job, ...Array.from({ length: 8 }, (_, i) => `practical lesson ${job}.${i + 1}`)]) {
+        const index = text.indexOf(phrase);
+        expect(index).toBeGreaterThan(previous); previous = index;
+      }
+    }
+    expect(pages.at(-1)).toContain("Final referee supplied");
+  });
+  it("suppresses stale identity and additional-entry answers", () => {
+    const payload = { ...teacher, includeIdentity: false, dateOfBirth: "2001-02-03", idNumber: "private", add_experience_2: false };
+    const facts = candidateFactsFromFlowPayload(payload);
+    expect(facts.workExperience).toHaveLength(1);
+    expect(facts.candidate.dateOfBirth).toBe(""); expect(facts.candidate.idNumber).toBe("");
+    expect(candidateFactsFromFlowPayload({ ...payload, includeIdentity: true }).candidate.dateOfBirth).toBe("2001-02-03");
+  });
+  it.each(["accepted", "invented", "invalid"])("handles %s AI edits per job and honours manual preferences", async (mode) => {
+    vi.stubEnv("GEMINI_API_KEY", "test");
+    const facts = candidateFactsFromFlowPayload({ ...teacher, aiConsent: true, profileManual: true,
+      profileManualText: "My own profile.", omitObjective: true, references: "Private referee", result_1: "I helped with 12 lessons" });
+    vi.stubGlobal("fetch", vi.fn(async (_, init) => {
+      const prompt = JSON.parse(init.body).input;
+      for (const privateText of [teacher.fullName, teacher.phone, teacher.employer_1, "My own profile", teacher.achievements_2, "Private referee"]) expect(prompt).not.toContain(privateText);
+      const source = JSON.parse(prompt.split("\n").at(-1));
+      const edits = { ...source, job_0_result: mode === "accepted" ? "Assisted with 12 lessons." : "Led 20 lessons." };
+      return Response.json({ output_text: mode === "invalid" ? "invalid" : JSON.stringify(edits) });
+    }));
+    const cv = await writeCandidateCv(facts);
+    expect(cv.jobs[0].result).toBe(mode === "accepted" ? "Assisted with 12 lessons." : "Helped with 12 lessons.");
+    expect(cv.provider).toBe(mode === "accepted" ? "gemini" : "template");
+    expect(cv.jobs[1].result).toBe(teacher.achievements_2);
+    expect(cv.profile).toBe("My own profile."); expect(cv.objective).toBe("");
+  });
+});
+

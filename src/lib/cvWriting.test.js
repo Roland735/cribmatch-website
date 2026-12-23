@@ -33,8 +33,8 @@ describe("CV facts and wording", () => {
     expect(cv.practicalSkills).toContain("Laundry");
     expect(cv.skills).toContain("Household organisation");
     expect(cv.languages).toContain("English — conversational");
-    expect(cv.objective).toContain("Domestic Worker");
-    expect(cv.objective).toContain("household cleaning, laundry, ironing");
+    expect(cv.objective.toLowerCase()).toContain("domestic worker");
+    expect(cv.objective).toContain("household cleaning, laundry and ironing");
     expect(cv.availability).toBe("Available immediately");
   });
 
@@ -54,10 +54,10 @@ describe("CV facts and wording", () => {
       workExperience: [],
     });
     const cv = candidateFactsToPdfData(facts);
-    expect(cv.experience).toBe("");
+    expect(cv.jobs).toEqual([]);
     expect(cv.practicalSkills).toContain("Laundry");
     expect(cv.practicalSkills).toContain("Ironing");
-    expect(cv.objective).toContain("Domestic worker");
+    expect(cv.objective.toLowerCase()).toContain("domestic worker");
   });
 
   it("places an attachment student's studies before work and preserves year-only dates", () => {
@@ -81,8 +81,8 @@ describe("CV facts and wording", () => {
       workExperience: [{ role: "Shop helper", employer: "Family shop", tasks: ["customer_help"] }],
     });
     const cv = candidateFactsToPdfData(facts);
-    expect(cv.experience).toContain("Shop helper");
-    expect(cv.achievements).toContain("Helping customers");
+    expect(cv.jobs[0].heading).toContain("Shop helper");
+    expect(cv.jobs[0].duties).toContain("Helped customers.");
     expect(cv.education).toContain("Attended, not completed");
   });
 
@@ -95,9 +95,9 @@ describe("CV facts and wording", () => {
     const cv = candidateFactsToPdfData(facts);
     expect(cv.objective).toBe("My own objective");
     expect(cv.profile).toBe("My own profile");
-    expect(cv.achievements).toContain("Cleaning");
-    expect(cv.achievements).not.toContain("Laundry");
-    expect(cv.achievements).toContain("Kept assigned rooms tidy");
+    expect(cv.jobs[0].duties).toContain("Carried out cleaning tasks.");
+    expect(cv.jobs[0].duties.join(" ")).not.toContain("laundry");
+    expect(cv.jobs[0].result).toBe("Kept assigned rooms tidy");
   });
 
   it("uses the template fallback when AI is unavailable", async () => {
@@ -108,7 +108,7 @@ describe("CV facts and wording", () => {
     try {
       const facts = cleanCandidateFacts({ goal: { targetRoleId: "cashier", targetRole: "Cashier" }, writingPreferences: { aiConsent: true } });
       const cv = await writeCandidateCv(facts);
-      expect(cv.objective).toContain("Cashier");
+      expect(cv.objective.toLowerCase()).toContain("cashier");
       expect(cv.profile).toBe("");
     } finally {
       if (oldKey === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = oldKey;
@@ -126,9 +126,9 @@ describe("CV facts and wording", () => {
       writingPreferences: { objectiveMode: "write_for_me" },
     });
     const pdfData = candidateFactsToPdfData(facts);
-    pdfData.achievements = Array.from({ length: 100 }, (_, index) => `- Confirmed task ${index + 1} with clear, readable details`).join("\n");
+    pdfData.jobs[0].duties = Array.from({ length: 100 }, (_, index) => `- Confirmed task ${index + 1} with clear, readable details`);
     const pdf = buildCvPdf(pdfData).toString("ascii");
-    expect(pdf.startsWith("%PDF-1.4")).toBe(true);
+    expect(pdf.startsWith("%PDF-")).toBe(true);
     expect(pdf).toContain("Alex Candidate");
     expect(pdf).toContain("2022");
     expect(pdf).not.toContain("NaN");
