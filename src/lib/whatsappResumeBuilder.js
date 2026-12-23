@@ -619,10 +619,9 @@ async function handleCvPayment(db, from, id, action, supplied) {
         $unset: { data: "", structuredFacts: "", ...(!validEmail ? { paymentEmail: "" } : {}) },
       }, { upsert: true });
       if (validEmail) {
-        await sendActionButtons(from, "Send the EcoCash number to use. Example: 0770000000.", ecoCashDetailsButtons(id));
+        await sendActionButtons(from, "Please type your EcoCash number to use. Example: 0770000000.", ecoCashDetailsButtons(id));
       } else {
-        await sendText(from, "Email is optional on your CV. Paynow needs one only for an EcoCash payment prompt.");
-        await sendActionButtons(from, "First, send your email address.", ecoCashDetailsButtons(id));
+        await sendActionButtons(from, "Please type your email address.", ecoCashDetailsButtons(id));
       }
         return;
     }
@@ -733,7 +732,7 @@ async function handleIncomingMessage(db, { id: inboundMessageId, from, text, flo
       await sessions.updateOne({ _id: from }, {
         $set: { ...draft, paymentStep: "phone", paymentEmail: email, expiresAt: new Date(Date.now() + 30 * 60000) },
       }, { upsert: true });
-      await sendActionButtons(from, "Now send the EcoCash number to use. Example: 0770000000.", ecoCashDetailsButtons(draft.paymentCvId));
+      await sendActionButtons(from, "Please type your EcoCash number to use. Example: 0770000000.", ecoCashDetailsButtons(draft.paymentCvId));
       return;
     }
     const phone = localEcoCashNumber(text);

@@ -184,7 +184,7 @@ describe("WhatsApp CV delivery", () => {
     expect(rows.cv_payment_orders).toBeUndefined();
     await handleResumeWhatsAppWebhook(webhook({ id: "pay", text: { body: "CV_PAY_" + version._id } }));
     expect(rows.cv_payment_orders).toBeUndefined();
-    expect(messages.at(-1).interactive.body.text).toContain("Send the EcoCash number");
+    expect(messages.at(-1).interactive.body.text).toBe("Please type your EcoCash number to use. Example: 0770000000.");
     expect(messages.at(-1).interactive.action.buttons.map(({ reply }) => reply.title)).toEqual([
       "Pay online", "Cancel", "New CV",
     ]);
@@ -257,14 +257,12 @@ describe("WhatsApp CV delivery", () => {
     expect(messages.some((message) => message.text?.body?.includes("EcoCash needs an email"))).toBe(false);
 
     await handleResumeWhatsAppWebhook(webhook({ id: "no-email-ecocash", text: { body: "CV_PAY_" + version._id } }));
-    expect(messages.at(-2).text.body).toContain("Email is optional on your CV");
-    expect(messages.at(-2).text.body).toContain("only for an EcoCash payment prompt");
-    expect(messages.at(-1).interactive.body.text).toBe("First, send your email address.");
+    expect(messages.at(-1).interactive.body.text).toBe("Please type your email address.");
     expect(messages.at(-1).interactive.action.buttons.map(({ reply }) => reply.title)).toEqual([
       "Pay online", "Cancel", "New CV",
     ]);
     await handleResumeWhatsAppWebhook(webhook({ id: "email", text: { body: "roland@example.invalid" } }));
-    expect(messages.at(-1).interactive.body.text).toContain("Now send the EcoCash number");
+    expect(messages.at(-1).interactive.body.text).toBe("Please type your EcoCash number to use. Example: 0770000000.");
     await handleResumeWhatsAppWebhook(webhook({ id: "cancel-ecocash", text: { body: "CV_CANCEL_" + version._id } }));
     expect(messages.at(-1).interactive.body.text).toContain("EcoCash setup cancelled");
     expect(messages.at(-1).interactive.action.buttons.map(({ reply }) => reply.title)).toEqual([
