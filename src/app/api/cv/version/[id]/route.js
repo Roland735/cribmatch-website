@@ -14,6 +14,7 @@ export async function GET(request, { params }) {
   if (version.priceCents && !cvPaymentIsPaid(await db.collection("cv_payment_orders").findOne({ _id: id }))) {
     return new Response("Payment required", { status: 402, headers: { "Cache-Control": "private, no-store" } });
   }
+  if (!version.pdf) return new Response("CV is being generated", { status: 409, headers: { "Cache-Control": "private, no-store" } });
   return cvPdfResponse(version);
 }
 

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Paynow } from "paynow";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
@@ -105,7 +106,19 @@ function storage() {
   const rows = {};
   const sessions = new Map();
   db.collection.mockImplementation((name) => ({
-    createIndex: vi.fn(async () => {}), updateOne: vi.fn(async () => {}), findOne: vi.fn(async () => null),
+    createIndex: vi.fn(async () => {}),
+    findOne: async (query) => (rows[name] || []).find((row) => (query._id ? row._id === query._id : row.reference === query.reference) && (!query.phoneDigits || row.phoneDigits === query.phoneDigits)) || null,
+    updateOne: async (query, update, options) => {
+      let row = (rows[name] ||= []).find((item) => query._id ? item._id === query._id : item.versionId === query.versionId);
+      if (!row && options?.upsert) {
+        row = { _id: query._id, ...update.$setOnInsert };
+        rows[name].push(row);
+      }
+      if (!row || (typeof query.status === "string" && row.status !== query.status) || row.whatsappDelivery === "sent" && query.whatsappDelivery) return { modifiedCount: 0 };
+      Object.assign(row, update.$set);
+      for (const key of Object.keys(update.$unset || {})) delete row[key];
+      return { modifiedCount: 1 };
+    },
     ...(name === "cv_whatsapp_sessions" ? {
       updateOne: async ({ _id }, { $set }) => { sessions.set(_id, $set); },
       findOne: async ({ _id }) => sessions.get(_id),
@@ -120,23 +133,57 @@ function webhook(message) {
 }
 
 describe("WhatsApp CV delivery", () => {
-  it("records a priced WhatsApp CV and sends a checkout link before the PDF", async () => {
+  it("starts an EcoCash request in chat and generates the PDF only after confirmed payment", async () => {
     vi.stubEnv("CV_PRICE_USD", "2.50");
     vi.stubEnv("APP_BASE_URL", "https://example.invalid");
+    vi.stubEnv("CV_PAYNOW_INTEGRATION_ID", "123");
+    vi.stubEnv("CV_PAYNOW_INTEGRATION_KEY", "test-key");
+    const signer = new Paynow("123", "test-key");
+    const signed = (fields) => new Response(new URLSearchParams({ ...fields, hash: signer.generateHash(fields, "test-key") }));
     const rows = storage();
     const messages = [];
+    const pollurl = "https://www.paynow.co.zw/interface/checkpayment/?guid=test";
+    let uploads = 0;
     vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      if (url.endsWith("/remotetransaction")) {
+        expect(init.body.get("phone")).toBe("0770000000");
+        expect(init.body.get("method")).toBe("ecocash");
+        expect(init.body.get("amount")).toBe("2.5");
+        return signed({ status: "Ok", pollurl });
+      }
+      if (url === pollurl) return signed({
+        reference: rows.cv_payment_orders[0].reference, paynowreference: "Test123", status: "Paid", amount: "2.50",
+      });
+      if (url.endsWith("/media")) {
+        uploads++;
+        expect(init.body.get("file").type).toBe("application/pdf");
+        return Response.json({ id: "paid_cv" });
+      }
       expect(url).toMatch(/\/messages$/);
       messages.push(JSON.parse(init.body));
       return Response.json({});
     }));
-    const answers = { fullName: "Fictional Teacher", targetRole: "Teacher", profile: "Teaches Form Three Mathematics and prepares weekly practice exercises." };
-    const response_json = JSON.stringify(answers);
-    await handleResumeWhatsAppWebhook(webhook({ id: "priced", interactive: { nfm_reply: { response_json } } }));
-    expect(rows.cv_versions[0]).toMatchObject({ priceCents: 250, channel: "whatsapp" });
-    expect(messages[0].text.body).toContain("USD 2.50");
-    expect(messages[0].text.body).toContain("https://example.invalid/cv/checkout/" + rows.cv_versions[0]._id);
-    expect(messages).toHaveLength(1);
+    const answers = { fullName: "Fictional Teacher", targetRole: "Teacher", email: "teacher@example.invalid", profile: "Teaches Form Three Mathematics and prepares weekly practice exercises." };
+    await handleResumeWhatsAppWebhook(webhook({ id: "priced", interactive: { nfm_reply: { response_json: JSON.stringify(answers) } } }));
+    const version = rows.cv_versions[0];
+    expect(version).toMatchObject({ priceCents: 250, channel: "whatsapp", status: "awaiting payment" });
+    expect(version.pdf).toBeUndefined();
+    expect(rows.cv_generated_wording).toBeUndefined();
+    expect(messages[0].interactive.body.text).toContain("USD 2.50");
+
+    await handleResumeWhatsAppWebhook(webhook({ id: "foreign", from: "263771111111", text: { body: "CV_PAY_" + version._id } }));
+    expect(rows.cv_payment_orders).toBeUndefined();
+    await handleResumeWhatsAppWebhook(webhook({ id: "pay", text: { body: "CV_PAY_" + version._id } }));
+    expect(rows.cv_payment_orders[0]).toMatchObject({ method: "ecocash", status: "pending" });
+    expect(version.pdf).toBeUndefined();
+    expect(uploads).toBe(0);
+
+    await handleResumeWhatsAppWebhook(webhook({ id: "check", text: { body: "CV_CHECK_" + version._id } }));
+    expect(rows.cv_payment_orders[0]).toMatchObject({ status: "paid", whatsappDelivery: "sent" });
+    expect(version.pdf.subarray(0, 5).toString()).toBe("%PDF-");
+    expect(messages.find((message) => message.type === "document")).toMatchObject({ document: { id: "paid_cv" }, to: "263770000000" });
+    await handleResumeWhatsAppWebhook(webhook({ id: "check-again", text: { body: "CV_CHECK_" + version._id } }));
+    expect(uploads).toBe(1);
   });
   it("preserves the original structured Flow asset", () => {
     expect(JSON.parse(readFileSync("cribmatch-full-cv-builder-v2.flow.json", "utf8"))).toEqual(CV_FLOW_V2_JSON);

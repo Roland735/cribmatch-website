@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Paynow } from "paynow";
 
 const gateway = "https://www.paynow.co.zw/interface/initiatetransaction";
+const mobileGateway = "https://www.paynow.co.zw/interface/remotetransaction";
 const collected = new Set(["paid", "awaiting delivery", "delivered"]);
 const reversed = new Set(["refunded", "disputed", "cancelled"]);
 const readStatus = (value) => String(value || "").trim().toLowerCase();
@@ -26,13 +27,28 @@ export function cvBaseUrl() {
   return url.origin;
 }
 
+export function cvPaymentSetup() {
+  const missing = [];
+  try { if (!cvPriceCents()) missing.push("CV_PRICE_USD"); }
+  catch { missing.push("a valid CV_PRICE_USD"); }
+  if (!(process.env.CV_PAYNOW_INTEGRATION_ID && process.env.CV_PAYNOW_INTEGRATION_KEY) &&
+      !(process.env.PAYNOW_INTEGRATION_ID && process.env.PAYNOW_INTEGRATION_KEY)) missing.push("Paynow merchant credentials");
+  try {
+    const supplied = process.env.APP_BASE_URL || process.env.NEXTAUTH_URL;
+    const url = new URL(supplied);
+    if (url.protocol !== "https:" || ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) missing.push("a public HTTPS APP_BASE_URL");
+  } catch { missing.push("a public HTTPS APP_BASE_URL"); }
+  return missing;
+}
+
 export function cvCheckoutPath(id, key) {
   return "/cv/checkout/" + encodeURIComponent(id) + "?" + new URLSearchParams({ key });
 }
 
 function client(resultUrl, returnUrl) {
-  const id = process.env.CV_PAYNOW_INTEGRATION_ID || process.env.PAYNOW_INTEGRATION_ID;
-  const key = process.env.CV_PAYNOW_INTEGRATION_KEY || process.env.PAYNOW_INTEGRATION_KEY;
+  const dedicated = process.env.CV_PAYNOW_INTEGRATION_ID && process.env.CV_PAYNOW_INTEGRATION_KEY;
+  const id = dedicated ? process.env.CV_PAYNOW_INTEGRATION_ID : process.env.PAYNOW_INTEGRATION_ID;
+  const key = dedicated ? process.env.CV_PAYNOW_INTEGRATION_KEY : process.env.PAYNOW_INTEGRATION_KEY;
   if (!id || !key) throw Error("Paynow credentials are missing");
   return new Paynow(id, key, resultUrl, returnUrl);
 }
@@ -52,36 +68,49 @@ async function gatewayRequest(url, body) {
   return response.text();
 }
 
-export async function startCvPayment(db, version) {
+export async function startCvPayment(db, version, mobile = null) {
+  if (mobile && (!/^07\d{8}$/.test(mobile.phone) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mobile.email))) {
+    throw Error("EcoCash requires a local mobile number and a valid email address");
+  }
   const orders = db.collection("cv_payment_orders");
   const now = new Date();
   const order = {
     _id: version._id, reference: "CV-" + randomUUID(), priceCents: version.priceCents, currency: "USD",
-    channel: version.channel || "web", status: "starting", createdAt: now, updatedAt: now,
+    channel: version.channel || "web", method: mobile ? "ecocash" : "hosted", status: "starting", createdAt: now, updatedAt: now,
   };
   try { await orders.insertOne(order); }
   catch (error) {
     if (error?.code !== 11000) throw error;
     const previous = await orders.findOne({ _id: version._id });
-    if (previous?.status !== "checkout failed") return previous;
-    // A failed initiation never returned a checkout link to the candidate.
-    const result = await orders.replaceOne({ _id: order._id, status: "checkout failed" }, order);
+    if (!["checkout failed", "cancelled"].includes(previous?.status)) return previous;
+    const result = await orders.replaceOne({ _id: order._id, reference: previous.reference, status: previous.status }, order);
     if (!result.modifiedCount) return orders.findOne({ _id: order._id });
   }
+  let requestSent = false;
+  let declined = false;
   try {
     const base = cvBaseUrl();
     const paynow = client(base + "/api/cv/payment/callback", base + cvCheckoutPath(version._id, version.accessKey));
-    const payment = paynow.createPayment(order.reference);
+    if (base.startsWith("http:") && mobile) throw Error("EcoCash requires a public HTTPS callback URL");
+    const payment = paynow.createPayment(order.reference, mobile?.email);
     payment.add("CribMatch CV PDF", order.priceCents / 100);
-    const response = paynow.parse(await gatewayRequest(gateway, new URLSearchParams(paynow.build(payment))));
-    if (!response?.success) throw Error("Paynow declined checkout");
+    const payload = mobile ? paynow.buildMobile(payment, mobile.phone, "ecocash") : paynow.build(payment);
+    requestSent = true;
+    const response = paynow.parse(await gatewayRequest(mobile ? mobileGateway : gateway, new URLSearchParams(payload)));
+    if (!response?.success) {
+      declined = response?.status === "error";
+      throw Error("Paynow declined checkout");
+    }
     const update = {
-      status: "pending", pollUrl: paynowUrl(response.pollUrl), checkoutUrl: paynowUrl(response.redirectUrl), updatedAt: new Date(),
+      status: "pending", pollUrl: paynowUrl(response.pollUrl), updatedAt: new Date(),
+      ...(mobile ? {} : { checkoutUrl: paynowUrl(response.redirectUrl) }),
     };
-    await orders.updateOne({ _id: order._id, reference: order.reference, status: "starting" }, { $set: update });
-    return { ...order, ...update };
+    const saved = await orders.updateOne({ _id: order._id, reference: order.reference, status: "starting" }, { $set: update });
+    return saved?.modifiedCount === 0 ? orders.findOne({ _id: order._id }) : { ...order, ...update };
   } catch {
-    await orders.updateOne({ _id: order._id, reference: order.reference, status: "starting" }, { $set: { status: "checkout failed", updatedAt: new Date() } });
+    const status = mobile && requestSent && !declined ? "confirmation pending" : "checkout failed";
+    await orders.updateOne({ _id: order._id, reference: order.reference, status: "starting" }, { $set: { status, updatedAt: new Date() } });
+    if (status === "confirmation pending") return { ...order, status };
     throw Error("Could not start Paynow checkout");
   }
 }

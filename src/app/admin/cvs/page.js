@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { redirect } from "next/navigation";
 import { authOptions } from "@/lib/auth";
 import clientPromise from "@/lib/mongodb";
+import { cvPaymentSetup } from "@/lib/cvPayments";
 
 export const metadata = { title: "CV payments and submissions" };
 const perPage = 25;
@@ -19,6 +20,7 @@ export default async function AdminCvsPage({ searchParams }) {
   const page = Math.max(1, Math.min(1000, Number.parseInt(requestedPage, 10) || 1));
   const db = (await clientPromise).db();
   const orders = db.collection("cv_payment_orders");
+  const missingSetup = cvPaymentSetup();
   const [gross, submissions, ledger] = await Promise.all([
     orders.aggregate([
       { $match: { currency: "USD", status: { $in: ["paid", "awaiting delivery", "delivered"] } } },
@@ -27,7 +29,7 @@ export default async function AdminCvsPage({ searchParams }) {
     db.collection("cv_versions").aggregate([
       { $match: { expiresAt: { $gt: new Date() } } },
       { $sort: { createdAt: -1 } }, { $skip: (page - 1) * perPage }, { $limit: perPage + 1 },
-      { $project: { candidateRecordId: 1, createdAt: 1, channel: 1, filename: 1, priceCents: 1 } },
+      { $project: { candidateRecordId: 1, createdAt: 1, channel: 1, filename: 1, priceCents: 1, hasPdf: { $eq: [{ $type: "$pdf" }, "binData"] } } },
       { $lookup: { from: "cv_candidate_facts", localField: "candidateRecordId", foreignField: "_id",
         pipeline: [{ $project: { "facts.candidate.fullName": 1, "facts.fullName": 1, "facts.goal.targetRole": 1, "facts.targetRole": 1 } }],
         as: "candidate" } },
@@ -44,6 +46,7 @@ export default async function AdminCvsPage({ searchParams }) {
       <div><h1 className="text-3xl font-bold">CV dashboard</h1><p className="mt-2 text-slate-300">Review candidate submissions, generated PDFs and Paynow payments.</p></div>
       <Link href="/cv/preview" className="rounded-xl border border-white/20 px-4 py-2 text-sm font-semibold">Preview a sample CV</Link>
     </header>
+    {missingSetup.length > 0 && <p className="rounded-xl border border-amber-400/30 bg-amber-400/10 p-4 text-sm text-amber-100">CV payment setup needs {missingSetup.join(", ")}. Configure these in your hosting environment to accept live payments.</p>}
     <div className="grid gap-4 sm:grid-cols-2">
       <div className="rounded-xl border border-white/10 bg-white/5 p-5"><p className="text-sm text-slate-300">Gross CV payments confirmed by Paynow</p><p className="mt-2 text-3xl font-semibold">{money(gross?.cents)}</p><p className="mt-2 text-xs text-slate-400">Before fees. Pending, disputed and refunded payments are excluded.</p></div>
       <div className="rounded-xl border border-white/10 bg-white/5 p-5"><p className="text-sm text-slate-300">Confirmed payments</p><p className="mt-2 text-3xl font-semibold">{gross?.count || 0}</p></div>
@@ -61,7 +64,7 @@ export default async function AdminCvsPage({ searchParams }) {
               <td className="px-4 py-3">{row.channel === "whatsapp" ? "WhatsApp" : "Web"}</td>
               <td className="whitespace-nowrap px-4 py-3">{row.createdAt.toISOString().slice(0, 10)}</td>
               <td className="px-4 py-3 capitalize">{status(row)}{row.priceCents ? " · " + money(row.priceCents) : ""}</td>
-              <td className="px-4 py-3"><a href={"/api/admin/cvs/" + row._id} className="underline">PDF</a></td>
+              <td className="px-4 py-3">{row.hasPdf ? <a href={"/api/admin/cvs/" + row._id} className="underline">PDF</a> : "Not generated yet"}</td>
             </tr>;
           })}</tbody>
         </table>

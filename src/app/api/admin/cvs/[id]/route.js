@@ -13,5 +13,6 @@ export async function GET(_request, { params }) {
   const db = (await clientPromise).db();
   const version = await db.collection("cv_versions").findOne({ _id: id, expiresAt: { $gt: new Date() } });
   if (!version) return new Response("CV not found", { status: 404 });
+  if (!version.pdf) return new Response("PDF has not been generated yet", { status: 409 });
   return cvPdfResponse(version);
 }

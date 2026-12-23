@@ -1,10 +1,10 @@
 import crypto from "crypto";
 import clientPromise from "@/lib/mongodb";
-import { candidateFactsFromFlowPayload, editCvActivity, generatedWording, writeCvParagraph, normalizeCandidatePhone, writeCandidateCv } from "@/lib/cvWriting";
+import { candidateFactsFromFlowPayload, candidateFactsToPdfData, editCvActivity, generatedWording, writeCvParagraph, normalizeCandidatePhone, writeCandidateCv } from "@/lib/cvWriting";
 
 import { buildCvPdf } from "@/lib/cvPdf";
 import { cvPdfBytes } from "@/lib/cvVersionAccess";
-import { cvBaseUrl, cvCheckoutPath, cvPaymentIsPaid, cvPriceCents } from "@/lib/cvPayments";
+import { cvBaseUrl, cvCheckoutPath, cvPaymentIsPaid, cvPriceCents, refreshCvPayment, startCvPayment } from "@/lib/cvPayments";
 export { buildCvPdf };
 
 const GRAPH_VERSION = "v24.0";
@@ -452,19 +452,25 @@ function cleanFlowData(flowReply, senderPhone) {
   return data;
 }
 
+function paymentButtons(id) {
+  return [
+    { id: `CV_PAY_${id}`, title: "Pay with EcoCash" },
+    { id: `CV_CHECK_${id}`, title: "Check payment" },
+    { id: `CV_WEB_${id}`, title: "Other payment option" },
+  ];
+}
+
 async function deliverCv(db, { data, structuredFacts, from, inboundMessageId }) {
-  const pdfData = { ...data, template: "elegant" };
   const now = new Date();
-  await db.collection("cv_whatsapp_submissions").insertOne({ phone: from, data: pdfData, createdAt: now, updatedAt: now });
   const filename = `${data.fullName.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "CribMatch-CV"}.pdf`;
-  const pdf = buildCvPdf(pdfData);
   const priceCents = cvPriceCents();
   const id = crypto.randomUUID();
   const accessKey = crypto.randomBytes(32).toString("base64url");
   const candidateRecordId = crypto.randomUUID();
   const expiresAt = new Date(now.getTime() + 30 * 86400000);
   await db.collection("cv_generation_jobs").updateOne({ _id: inboundMessageId }, { $setOnInsert: {
-    _id: inboundMessageId, idempotencyKey: `wa:${inboundMessageId}`, channel: "whatsapp", status: "processing", createdAt: now,
+    _id: inboundMessageId, idempotencyKey: `wa:${inboundMessageId}`, channel: "whatsapp",
+    status: priceCents ? "awaiting payment" : "processing", versionId: id, createdAt: now,
   }, $set: { updatedAt: now } }, { upsert: true });
   await db.collection("cv_candidate_facts").insertOne({
     _id: candidateRecordId, versionId: id, candidatePhoneDigits: normalizeCandidatePhone(from), facts: structuredFacts || data, createdAt: now, expiresAt,
@@ -472,13 +478,14 @@ async function deliverCv(db, { data, structuredFacts, from, inboundMessageId }) 
   if (structuredFacts) {
     await db.collection("cv_writing_preferences").insertOne({ _id: id, candidateRecordId, preferences: structuredFacts.writingPreferences, createdAt: now, expiresAt });
   }
-  await db.collection("cv_generated_wording").insertOne({ _id: id, candidateRecordId, wording: generatedWording(pdfData), provider: pdfData.provider || "template", createdAt: now, expiresAt });
-  await db.collection("cv_versions").insertOne({ _id: id, candidateRecordId, status: "draft", channel: "whatsapp", accessKey, priceCents, phoneDigits: from, pdf, filename, createdAt: now, expiresAt });
-  await db.collection("cv_generation_jobs").updateOne({ _id: inboundMessageId }, { $set: { status: "completed", versionId: id, updatedAt: new Date(), completedAt: new Date() } });
+  const version = { _id: id, candidateRecordId, status: priceCents ? "awaiting payment" : "draft", channel: "whatsapp",
+    accessKey, priceCents, phoneDigits: from, filename, createdAt: now, expiresAt };
+  await db.collection("cv_versions").insertOne(version);
   if (priceCents) {
-    await sendText(from, `Your CV is ready. Pay USD ${(priceCents / 100).toFixed(2)} with Paynow to unlock your PDF:\n${cvBaseUrl() + cvCheckoutPath(id, accessKey)}`);
+    await sendActionButtons(from, `Your CV details are saved. Pay USD ${(priceCents / 100).toFixed(2)} via EcoCash to generate your CV and receive it here. Paynow can send a secure prompt to this WhatsApp number if it is registered for EcoCash.`, paymentButtons(id));
     return;
   }
+  const pdf = await generateWhatsAppPdf(db, version, structuredFacts || data);
   await sendPdf(from, pdf, filename, "Your CribMatch CV draft is ready to review.");
   await sendActionButtons(from, "Your CV is attached. You can build another CV or delete your saved details.", [
     { id: "START", title: "Make another CV" },
@@ -486,26 +493,118 @@ async function deliverCv(db, { data, structuredFacts, from, inboundMessageId }) 
   ]);
 }
 
+async function generateWhatsAppPdf(db, version, facts) {
+  const data = {
+    ...(facts.candidate && facts.goal ? await writeCandidateCv(facts) : facts),
+    template: "elegant",
+  };
+  const pdf = buildCvPdf(data);
+  const now = new Date();
+  await db.collection("cv_versions").updateOne({ _id: version._id }, { $set: { pdf, status: "draft", generatedAt: now } });
+  await db.collection("cv_generated_wording").updateOne({ _id: version._id }, { $set: {
+    candidateRecordId: version.candidateRecordId, wording: generatedWording(data), provider: data.provider || "template",
+    createdAt: now, expiresAt: version.expiresAt,
+  } }, { upsert: true });
+  await db.collection("cv_generation_jobs").updateOne({ versionId: version._id }, { $set: {
+    status: "completed", updatedAt: now, completedAt: now,
+  } });
+  return pdf;
+}
+
 export async function sendPaidCvOnWhatsApp(db, order) {
-  if (!cvPaymentIsPaid(order) || order.channel !== "whatsapp") return;
+  if (!cvPaymentIsPaid(order) || order.channel !== "whatsapp") return null;
   const orders = db.collection("cv_payment_orders");
   const version = await db.collection("cv_versions").findOne({ _id: order._id, expiresAt: { $gt: new Date() } });
-  if (!version?.phoneDigits || version.priceCents !== order.priceCents) return;
+  if (!version?.phoneDigits || version.priceCents !== order.priceCents) return null;
   const claim = await orders.updateOne({
-    _id: order._id, status: order.status, whatsappDelivery: { $exists: false },
-  }, { $set: { whatsappDelivery: "sending" } });
-  if (!claim.modifiedCount) return;
+    _id: order._id, status: order.status, whatsappDelivery: { $ne: "sent" },
+    $or: [{ whatsappDelivery: { $exists: false } }, { whatsappDeliveryClaimedAt: { $lt: new Date(Date.now() - 120000) } }],
+  }, { $set: { whatsappDelivery: "sending", whatsappDeliveryClaimedAt: new Date() } });
+  if (!claim.modifiedCount) return version.pdf ? "ready" : "generating";
+  let pdf = version.pdf ? cvPdfBytes(version.pdf) : null;
   try {
-    const pdf = cvPdfBytes(version.pdf);
+    if (!pdf) {
+      const record = await db.collection("cv_candidate_facts").findOne({ _id: version.candidateRecordId });
+      if (!record?.facts) throw Error("CV details expired");
+      pdf = await generateWhatsAppPdf(db, version, record.facts);
+    }
     await sendPdf(version.phoneDigits, pdf, version.filename, "Payment confirmed. Your CribMatch CV is attached.");
-    await orders.updateOne({ _id: order._id }, { $set: { whatsappDelivery: "sent" } });
+    await orders.updateOne({ _id: order._id }, { $set: { whatsappDelivery: "sent" }, $unset: { whatsappDeliveryClaimedAt: "" } });
+    return "sent";
   } catch {
-    await orders.updateOne({ _id: order._id }, { $unset: { whatsappDelivery: "" } });
+    await orders.updateOne({ _id: order._id }, { $unset: { whatsappDelivery: "", whatsappDeliveryClaimedAt: "" } });
+    return pdf ? "ready" : "generating";
+  }
+}
+
+function paymentLink(version) {
+  return cvBaseUrl() + cvCheckoutPath(version._id, version.accessKey);
+}
+
+async function handleCvPayment(db, from, id, action, supplied) {
+  const version = await db.collection("cv_versions").findOne({ _id: id, phoneDigits: from, channel: "whatsapp", expiresAt: { $gt: new Date() } }, { projection: { pdf: 0 } });
+  if (!version?.priceCents) {
+    await sendText(from, "This CV payment link is no longer active. Send START to create a CV.");
+    return;
+  }
+  let order = await db.collection("cv_payment_orders").findOne({ _id: id });
+  try {
+    if (action === "check" && order?.status === "pending") order = await refreshCvPayment(db, order);
+    if (cvPaymentIsPaid(order)) {
+      const state = await sendPaidCvOnWhatsApp(db, order);
+      if (state === "ready") await sendText(from, `Payment confirmed. Your PDF is available here:\n${paymentLink(version)}`);
+      else if (state === "generating") await sendActionButtons(from, "Payment confirmed. Your PDF is being prepared. Check again shortly.", [paymentButtons(id)[1]]);
+      return;
+    }
+    if (order?.status === "confirmation pending") {
+      await sendActionButtons(from, "Paynow has not confirmed whether the EcoCash request was opened. If you see a prompt, check its details before approving. Check payment again shortly.", [paymentButtons(id)[1]]);
+      return;
+    }
+    if (order?.status === "pending" && order.method === "ecocash") {
+      await sendActionButtons(from, "Your EcoCash request is still pending. Check the prompt on your phone and approve it in EcoCash, then tap Check payment.", [paymentButtons(id)[1]]);
+      return;
+    }
+    if (action === "web" || order?.checkoutUrl && order.status === "pending") {
+      await sendText(from, `Continue with Paynow here:\n${paymentLink(version)}`);
+      return;
+    }
+    if (action === "check") {
+      await sendActionButtons(from, order?.status === "cancelled" ? "The payment was cancelled. You can try again." : "Paynow has not confirmed a payment for this CV yet.", paymentButtons(id));
+      return;
+    }
+    if (!supplied) {
+      const record = await db.collection("cv_candidate_facts").findOne({ _id: version.candidateRecordId });
+      const email = record?.facts?.candidate?.email || record?.facts?.email;
+      const phone = from.replace(/^263/, "0");
+      if (/^07\d{8}$/.test(phone) && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email || "")) supplied = { phone, email };
+      else {
+        await db.collection("cv_whatsapp_sessions").updateOne({ _id: from }, {
+          $set: { paymentCvId: id, expiresAt: new Date(Date.now() + 30 * 60000) },
+          $unset: { data: "", structuredFacts: "" },
+        }, { upsert: true });
+        await sendText(from, `To send the USD ${(version.priceCents / 100).toFixed(2)} EcoCash prompt, reply with your EcoCash number and email on one line, for example: 0770000000 name@example.com. Enter your PIN only on the EcoCash prompt.`);
+        return;
+      }
+    }
+    order = await startCvPayment(db, version, supplied);
+    await db.collection("cv_whatsapp_sessions").deleteOne({ _id: from, paymentCvId: id });
+    if (cvPaymentIsPaid(order)) await sendPaidCvOnWhatsApp(db, order);
+    else await sendActionButtons(from, ["starting", "confirmation pending"].includes(order?.status)
+      ? "Paynow is opening your payment request. Check again shortly."
+      : "Approve the payment on the EcoCash prompt on your phone. Then tap Check payment. Your CV will be generated after confirmation.", [paymentButtons(id)[1]]);
+  } catch {
+    await sendActionButtons(from, "Paynow could not complete that step. You can retry or use the other payment option.", paymentButtons(id));
   }
 }
 
 async function handleIncomingMessage(db, { id: inboundMessageId, from, text, flowReply }) {
   const normalized = commandText(text);
+  const button = /^cv_(pay|check|web)_([0-9a-f-]{36})$/.exec(normalized);
+  const pay = /^pay\s+([0-9a-f-]{36})\s+(\+?2637\d{8}|07\d{8})\s+([^\s@]+@[^\s@]+\.[^\s@]+)$/i.exec(text);
+  if (button || pay) {
+    return button ? handleCvPayment(db, from, button[2], button[1])
+      : handleCvPayment(db, from, pay[1].toLowerCase(), "pay", { phone: pay[2].replace(/^\+?263/, "0"), email: pay[3] });
+  }
   if (flowReply) {
     let structuredFacts = null;
     let data = null;
@@ -520,7 +619,7 @@ async function handleIncomingMessage(db, { id: inboundMessageId, from, text, flo
       const sourceFacts = flowValues.facts || flowValues;
       structuredFacts = candidateFactsFromFlowPayload(sourceFacts);
       if (!structuredFacts.candidate.phone) structuredFacts.candidate.phone = from;
-      if (structuredFacts.candidate.fullName.length >= 3 && structuredFacts.goal.targetRole && (!structuredFacts.candidate.email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(structuredFacts.candidate.email))) data = await writeCandidateCv(structuredFacts);
+      if (structuredFacts.candidate.fullName.length >= 3 && structuredFacts.goal.targetRole && (!structuredFacts.candidate.email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(structuredFacts.candidate.email))) data = candidateFactsToPdfData(structuredFacts);
     } else data = cleanFlowData(flowValues, from);
     if (!data) {
       await sendText(from, "I couldn't read all the required fields. Send START to reopen the CV form and submit it again.");
@@ -560,7 +659,7 @@ async function handleIncomingMessage(db, { id: inboundMessageId, from, text, flo
         db.collection("cv_writing_preferences").deleteMany({ _id: { $in: matchingIds } }),
         db.collection("cv_generated_wording").deleteMany({ _id: { $in: matchingIds } }),
         db.collection("cv_versions").deleteMany({ _id: { $in: matchingIds } }),
-        db.collection("cv_generation_jobs").updateMany({ versionId: { $in: matchingIds }, status: { $in: ["queued", "processing"] } }, { $set: { status: "cancelled", updatedAt: new Date() } }),
+        db.collection("cv_generation_jobs").updateMany({ versionId: { $in: matchingIds }, status: { $in: ["queued", "processing", "awaiting payment"] } }, { $set: { status: "cancelled", updatedAt: new Date() } }),
       ]);
     }
     await db.collection("cv_whatsapp_submissions").deleteMany({ phone: from });
@@ -574,8 +673,25 @@ async function handleIncomingMessage(db, { id: inboundMessageId, from, text, flo
     await startDraft(from);
     return;
   }
+  if (normalized === "check payment") {
+    const version = await db.collection("cv_versions").findOne({
+      phoneDigits: from, channel: "whatsapp", priceCents: { $gt: 0 }, expiresAt: { $gt: new Date() },
+    }, { sort: { createdAt: -1 }, projection: { _id: 1 } });
+    if (version) { await handleCvPayment(db, from, version._id, "check"); return; }
+    await sendText(from, "I could not find a CV payment for this number. Send START to open the CV form.");
+    return;
+  }
   const sessions = db.collection("cv_whatsapp_sessions");
   const draft = await sessions.findOne({ _id: from, expiresAt: { $gt: new Date() } });
+  if (draft?.paymentCvId && text) {
+    const details = /^(\+?2637\d{8}|07\d{8})\s+([^\s@]+@[^\s@]+\.[^\s@]+)$/i.exec(text);
+    if (!details) {
+      await sendText(from, "Please reply with your EcoCash number and email on one line, for example: 0770000000 name@example.com.");
+      return;
+    }
+    await handleCvPayment(db, from, draft.paymentCvId, "pay", { phone: details[1].replace(/^\+?263/, "0"), email: details[2] });
+    return;
+  }
   if (draft && text) {
     const extra = normalized === "cv_skip_details" || normalized === "create cv now" ? "" : safeText(text).slice(0, 600);
     if (extra && !/[a-z]{3}/i.test(extra)) {
@@ -586,7 +702,7 @@ async function handleIncomingMessage(db, { id: inboundMessageId, from, text, flo
     if (extra) {
       if (structuredFacts) {
         structuredFacts = { ...structuredFacts, practicalActivity: extra };
-        data = await writeCandidateCv(structuredFacts);
+        data = candidateFactsToPdfData(structuredFacts);
       } else {
         data = { ...data, practicalActivity: writeCvParagraph(extra) };
       }
@@ -595,7 +711,7 @@ async function handleIncomingMessage(db, { id: inboundMessageId, from, text, flo
     await sessions.deleteOne({ _id: from, expiresAt: draft.expiresAt });
     return;
   }
-  await sendText(from, "CribMatch CV is in testing. Send START to open the CV form.");
+  await sendText(from, "Send START to open the CV form, or send CHECK PAYMENT to check your latest CV payment.");
 }
 
 export async function handleResumeWhatsAppWebhook(payload) {

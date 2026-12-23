@@ -39,13 +39,13 @@ export default async function AdminCvDetail({ params }) {
       {order?.paidAt && <p className="mt-1 text-sm text-slate-400">First confirmed on {order.paidAt.toISOString().slice(0, 10)}</p>}
       {order?.whatsappDelivery === "sent" && <p className="mt-1 text-sm text-slate-400">PDF sent on WhatsApp</p>}
       {order?.paynowReference && <p className="mt-1 text-sm text-slate-400">Paynow reference {order.paynowReference}</p>}
-      <a className="mt-4 inline-flex rounded-xl border border-white/20 px-4 py-2 font-semibold" href={"/api/admin/cvs/" + id} download>Download generated PDF</a>
+      {version.status !== "awaiting payment" && <a className="mt-4 inline-flex rounded-xl border border-white/20 px-4 py-2 font-semibold" href={"/api/admin/cvs/" + id} download>Download generated PDF</a>}
     </header>
     <div className="grid gap-6 lg:grid-cols-[minmax(0,20rem)_1fr]">
       <section className="rounded-xl border border-white/10 p-4"><h2 className="mb-4 text-xl font-semibold">Submitted information</h2>
         {facts ? <Answers value={facts} /> : <p className="text-sm text-slate-400">No candidate details are available for this version.</p>}
       </section>
-      <iframe title="Generated CV" className="h-[80vh] w-full rounded-xl bg-white" src={"/api/admin/cvs/" + id} />
+      {version.status === "awaiting payment" ? <p className="rounded-xl border border-white/10 p-4">The PDF is generated after Paynow confirms payment.</p> : <iframe title="Generated CV" className="h-[80vh] w-full rounded-xl bg-white" src={"/api/admin/cvs/" + id} />}
     </div>
   </div>;
 }

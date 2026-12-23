@@ -59,7 +59,7 @@ Open `/cv/preview` to see a fictional, fully filled teacher application and its 
 
 Set `CV_PRICE_USD` to the intended price, such as `2.50`, to enable checkout for new CVs. Leave it unset for free CVs. Configure `APP_BASE_URL` with the public HTTPS site. Set `CV_PAYNOW_INTEGRATION_ID` and `CV_PAYNOW_INTEGRATION_KEY` for a USD Paynow merchant integration, or use the existing `PAYNOW_INTEGRATION_ID` and `PAYNOW_INTEGRATION_KEY` environment variables. CV checkout does not use the listing payment test bypass. Use a Paynow test integration when validating it.
 
-Paynow posts signed updates to `/api/cv/payment/callback`. The checkout also has a check-payment action for pending transactions. Only a provider-confirmed payment unlocks a paid CV. WhatsApp sends a checkout link and attempts to send the PDF when the sale is confirmed. The customer can download it from the checkout page even if WhatsApp delivery is unavailable.
+Paynow posts signed updates to `/api/cv/payment/callback`. The checkout also has a check-payment action for pending transactions. Only a provider-confirmed payment unlocks a paid CV. WhatsApp saves the answers first and offers EcoCash Express Checkout in the conversation. The customer enters their PIN only on the separate EcoCash prompt. Paynow must have EcoCash enabled on the merchant integration. After signed confirmation, the app generates and sends the CV as a document. The Check payment button can recover a delayed notification, and Other payment option opens the hosted checkout. The customer can download the paid PDF from that page if WhatsApp delivery is unavailable.
 
 ### Optional Gemini CV wording polish
 

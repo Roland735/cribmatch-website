@@ -7,6 +7,7 @@ import {
 } from "@/lib/whatsappResumeBuilder";
 
 export const runtime = "nodejs";
+export const maxDuration = 60;
 
 function digitsOnly(value) {
   return String(value || "").replace(/\D/g, "");

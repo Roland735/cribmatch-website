@@ -4,6 +4,7 @@ import { publicCvPayment, refreshCvPayment, startCvPayment } from "@/lib/cvPayme
 import { sendPaidCvOnWhatsApp } from "@/lib/whatsappResumeBuilder";
 
 export const runtime = "nodejs";
+export const maxDuration = 60;
 const privateHeaders = { "Cache-Control": "private, no-store" };
 
 export async function POST(request, { params }) {
@@ -17,12 +18,13 @@ export async function POST(request, { params }) {
   }
   try {
     let order = version.priceCents ? await db.collection("cv_payment_orders").findOne({ _id: id }) : null;
+    let generation = null;
     if (version.priceCents) {
       if (action === "start") order = await startCvPayment(db, version);
       else if (order?.status === "pending") order = await refreshCvPayment(db, order);
-      await sendPaidCvOnWhatsApp(db, order);
+      generation = await sendPaidCvOnWhatsApp(db, order);
     }
-    return Response.json(publicCvPayment(order, version), { headers: privateHeaders });
+    return Response.json({ ...publicCvPayment(order, version), generating: generation === "generating" }, { headers: privateHeaders });
   } catch {
     return Response.json({ error: "Paynow is temporarily unavailable. Please try again shortly." }, { status: 502, headers: privateHeaders });
   }

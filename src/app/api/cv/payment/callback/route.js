@@ -3,6 +3,7 @@ import { applyCvPaymentUpdate } from "@/lib/cvPayments";
 import { sendPaidCvOnWhatsApp } from "@/lib/whatsappResumeBuilder";
 
 export const runtime = "nodejs";
+export const maxDuration = 60;
 
 export async function POST(request) {
   const raw = await request.text();
@@ -11,6 +12,8 @@ export async function POST(request) {
   let order;
   try { order = await applyCvPaymentUpdate(db, raw); }
   catch { return new Response("Could not verify update", { status: 422 }); }
-  await sendPaidCvOnWhatsApp(db, order).catch(() => {});
+  try {
+    if (await sendPaidCvOnWhatsApp(db, order) === "generating") return new Response("CV generation pending", { status: 503 });
+  } catch { return new Response("CV generation pending", { status: 503 }); }
   return new Response("OK");
 }
