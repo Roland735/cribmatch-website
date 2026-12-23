@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import clientPromise from "@/lib/mongodb";
-import { candidateFactsFromFlowPayload, generatedWording, normalizeCandidatePhone, writeCandidateCv } from "@/lib/cvWriting";
+import { candidateFactsFromFlowPayload, editCvActivity, generatedWording, writeCvParagraph, normalizeCandidatePhone, writeCandidateCv } from "@/lib/cvWriting";
 
 import { buildCvPdf } from "@/lib/cvPdf";
 export { buildCvPdf };
@@ -431,7 +431,7 @@ function cleanFlowData(flowReply, senderPhone) {
   data.volunteering_1 = data.volunteering_1 || safeText(parsed.volunteering);
   data.references_1 = data.references_1 || safeText(parsed.references);
   data.jobs = [1, 2, 3].map((i) => ({
-    heading: data[`experience_${i}`], duties: data[`achievements_${i}`].split("\n").filter(Boolean),
+    heading: data[`experience_${i}`], duties: data[`achievements_${i}`].split("\n").map(editCvActivity).filter(Boolean),
   })).filter((job) => job.heading || job.duties.length);
   data.education = [data.education_1, data.education_2, data.education_3].filter(Boolean).join("\n\n");
   data.certifications = [data.certifications_1, data.certifications_2, data.certifications_3].filter(Boolean).join("\n\n");
@@ -443,10 +443,35 @@ function cleanFlowData(flowReply, senderPhone) {
   data.skills = [data.skills_1, data.skills_2, data.skills_3, data.skills_4].filter(Boolean).map((item) => `- ${item}`).join("\n");
   data.technologies = [data.technologies_1, data.technologies_2, data.technologies_3, data.technologies_4].filter(Boolean).map((item) => `- ${item}`).join("\n");
   data.languages = [data.languages_1, data.languages_2, data.languages_3, data.languages_4].filter(Boolean).map((item) => `- ${item}`).join("\n");
+  if (!data.profile && data.skills_1) data.profile = `${data.targetRole} applicant with skills in ${data.skills_1.replace(/[.!]$/, "")}.`;
   if (!data.phone) data.phone = safeText(senderPhone);
   if (data.fullName.length < 3 || !data.targetRole) return null;
   if (data.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email)) return null;
   return data;
+}
+
+async function deliverCv(db, { data, structuredFacts, from, inboundMessageId }) {
+  const pdfData = { ...data, template: "elegant" };
+  const now = new Date();
+  await db.collection("cv_whatsapp_submissions").insertOne({ phone: from, data: pdfData, createdAt: now, updatedAt: now });
+  const filename = `${data.fullName.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "CribMatch-CV"}.pdf`;
+  const pdf = buildCvPdf(pdfData);
+  if (structuredFacts) {
+    const id = crypto.randomUUID();
+    const candidateRecordId = crypto.randomUUID();
+    const expiresAt = new Date(now.getTime() + 30 * 86400000);
+    await db.collection("cv_generation_jobs").updateOne({ _id: inboundMessageId }, { $setOnInsert: { _id: inboundMessageId, channel: "whatsapp", status: "processing", createdAt: now }, $set: { updatedAt: now } }, { upsert: true });
+    await db.collection("cv_candidate_facts").insertOne({ _id: candidateRecordId, versionId: id, candidatePhoneDigits: normalizeCandidatePhone(from), facts: structuredFacts, createdAt: now, expiresAt });
+    await db.collection("cv_writing_preferences").insertOne({ _id: id, candidateRecordId, preferences: structuredFacts.writingPreferences, createdAt: now, expiresAt });
+    await db.collection("cv_generated_wording").insertOne({ _id: id, candidateRecordId, wording: generatedWording(pdfData), provider: pdfData.provider, createdAt: now, expiresAt });
+    await db.collection("cv_versions").insertOne({ _id: id, candidateRecordId, status: "draft", channel: "whatsapp", accessKey: crypto.randomBytes(32).toString("base64url"), phoneDigits: from, pdf, filename, createdAt: now, expiresAt });
+    await db.collection("cv_generation_jobs").updateOne({ _id: inboundMessageId }, { $set: { status: "completed", versionId: id, updatedAt: new Date(), completedAt: new Date() } });
+  }
+  await sendPdf(from, pdf, filename, "Your CribMatch CV draft is ready to review.");
+  await sendActionButtons(from, "Your CV is attached. You can build another CV or delete your saved details.", [
+    { id: "START", title: "Make another CV" },
+    { id: "DELETE", title: "Delete my data" },
+  ]);
 }
 
 async function handleIncomingMessage(db, { id: inboundMessageId, from, text, flowReply }) {
@@ -471,27 +496,28 @@ async function handleIncomingMessage(db, { id: inboundMessageId, from, text, flo
       await sendText(from, "I couldn't read all the required fields. Send START to reopen the CV form and submit it again.");
       return;
     }
-    const pdfData = data;
-    const now = new Date();
-    await db.collection("cv_whatsapp_submissions").insertOne({ phone: from, data: pdfData, createdAt: now, updatedAt: now });
-    const filename = `${data.fullName.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "CribMatch-CV"}.pdf`;
-    const pdf = buildCvPdf(pdfData);
-    if (structuredFacts) {
-      const id = crypto.randomUUID();
-      const candidateRecordId = crypto.randomUUID();
-      const expiresAt = new Date(now.getTime() + 30 * 86400000);
-      await db.collection("cv_generation_jobs").updateOne({ _id: inboundMessageId }, { $setOnInsert: { _id: inboundMessageId, channel: "whatsapp", status: "processing", createdAt: now }, $set: { updatedAt: now } }, { upsert: true });
-      await db.collection("cv_candidate_facts").insertOne({ _id: candidateRecordId, versionId: id, candidatePhoneDigits: normalizeCandidatePhone(from), facts: structuredFacts, createdAt: now, expiresAt });
-      await db.collection("cv_writing_preferences").insertOne({ _id: id, candidateRecordId, preferences: structuredFacts.writingPreferences, createdAt: now, expiresAt });
-      await db.collection("cv_generated_wording").insertOne({ _id: id, candidateRecordId, wording: generatedWording(pdfData), provider: pdfData.provider, createdAt: now, expiresAt });
-      await db.collection("cv_versions").insertOne({ _id: id, candidateRecordId, status: "draft", channel: "whatsapp", accessKey: crypto.randomBytes(32).toString("base64url"), phoneDigits: from, pdf, filename, createdAt: now, expiresAt });
-      await db.collection("cv_generation_jobs").updateOne({ _id: inboundMessageId }, { $set: { status: "completed", versionId: id, updatedAt: new Date(), completedAt: new Date() } });
+    const narrativeEvidence = [
+      ...(data.jobs || []).flatMap((job) => [...job.duties, job.result]),
+      data.education, data.certifications, data.projects, data.practicalActivity, data.practicalSkills, data.volunteering,
+      structuredFacts?.writingPreferences.profileMode === "manual" || !structuredFacts ? data.profile : "",
+    ].filter(Boolean);
+    const hasEvidence = narrativeEvidence.join(" ").split(/\s+/).filter(Boolean).length >= 5;
+    if (!hasEvidence) {
+      const sessions = db.collection("cv_whatsapp_sessions");
+      await sessions.updateOne({ _id: from }, {
+        $set: { data, structuredFacts, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000) },
+      }, { upsert: true });
+      const example = /driver/i.test(data.targetRole)
+        ? "Tell me what vehicles you have driven, what or whom you transported, and a route or delivery you handled."
+        : /teach/i.test(data.targetRole)
+          ? "Tell me which subject and grade you taught, what you did in class, and one example such as a lesson or activity you prepared."
+          : "Describe where you did the activity, the tasks you handled and how it turned out, if you know. Work, school and community examples all count.";
+      await sendActionButtons(from, "Your CV needs a few details to write a useful paragraph. " + example +
+        " Reply with two or three sentences, or choose Create CV now.", [{ id: "CV_SKIP_DETAILS", title: "Create CV now" }]);
+      return;
     }
-    await sendPdf(from, pdf, filename, "Your CribMatch CV draft is ready to review.");
-    await sendActionButtons(from, "Your CV is attached. You can build another CV or delete your saved details.", [
-      { id: "START", title: "Make another CV" },
-      { id: "DELETE", title: "Delete my data" },
-    ]);
+    await deliverCv(db, { data, structuredFacts, from, inboundMessageId });
+    await db.collection("cv_whatsapp_sessions").deleteOne({ _id: from });
     return;
   }
   if (["delete", "delete my data"].includes(normalized)) {
@@ -514,7 +540,29 @@ async function handleIncomingMessage(db, { id: inboundMessageId, from, text, flo
     return;
   }
   if (["start", "hi", "hello", "cv", "resume", "create cv", "create my cv"].includes(normalized)) {
+    await db.collection("cv_whatsapp_sessions").deleteOne({ _id: from });
     await startDraft(from);
+    return;
+  }
+  const sessions = db.collection("cv_whatsapp_sessions");
+  const draft = await sessions.findOne({ _id: from, expiresAt: { $gt: new Date() } });
+  if (draft && text) {
+    const extra = normalized === "cv_skip_details" || normalized === "create cv now" ? "" : safeText(text).slice(0, 600);
+    if (extra && !/[a-z]{3}/i.test(extra)) {
+      await sendText(from, "Please describe an activity in a sentence, or choose Create CV now.");
+      return;
+    }
+    let { data, structuredFacts } = draft;
+    if (extra) {
+      if (structuredFacts) {
+        structuredFacts = { ...structuredFacts, practicalActivity: extra };
+        data = await writeCandidateCv(structuredFacts);
+      } else {
+        data = { ...data, practicalActivity: writeCvParagraph(extra) };
+      }
+    }
+    await deliverCv(db, { data, structuredFacts, from, inboundMessageId });
+    await sessions.deleteOne({ _id: from, expiresAt: draft.expiresAt });
     return;
   }
   await sendText(from, "CribMatch CV is in testing. Send START to open the CV form.");
@@ -526,6 +574,7 @@ export async function handleResumeWhatsAppWebhook(payload) {
   const db = await getDatabase();
   const received = db.collection("cv_whatsapp_received_messages");
   await db.collection("cv_whatsapp_submissions").createIndex({ createdAt: 1 }, { expireAfterSeconds: 60 * 60 * 24 * 30 }).catch(() => {});
+  await db.collection("cv_whatsapp_sessions").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }).catch(() => {});
   await received.createIndex({ createdAt: 1 }, { expireAfterSeconds: 60 * 60 * 24 * 30 }).catch(() => {});
   await Promise.all([
     ...["cv_candidate_facts", "cv_writing_preferences", "cv_generated_wording", "cv_versions"].map((name) => db.collection(name).createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }).catch(() => {})),

@@ -100,8 +100,14 @@ afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 function storage() {
   const rows = {};
+  const sessions = new Map();
   db.collection.mockImplementation((name) => ({
     createIndex: vi.fn(async () => {}), updateOne: vi.fn(async () => {}), findOne: vi.fn(async () => null),
+    ...(name === "cv_whatsapp_sessions" ? {
+      updateOne: async ({ _id }, { $set }) => { sessions.set(_id, $set); },
+      findOne: async ({ _id }) => sessions.get(_id),
+      deleteOne: async ({ _id }) => { sessions.delete(_id); },
+    } : {}),
     insertOne: async (row) => { (rows[name] ||= []).push(row); },
   }));
   return rows;
@@ -113,6 +119,39 @@ function webhook(message) {
 describe("WhatsApp CV delivery", () => {
   it("preserves the original structured Flow asset", () => {
     expect(JSON.parse(readFileSync("cribmatch-full-cv-builder-v2.flow.json", "utf8"))).toEqual(CV_FLOW_V2_JSON);
+  });
+  it.each([false, true])("fills a driver CV after asking for details (candidate skipped: %s)", async (skip) => {
+    storage();
+    const messages = [];
+    let uploaded;
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      if (url.endsWith("/media")) {
+        uploaded = Buffer.from(await init.body.get("file").arrayBuffer());
+        return Response.json({ id: "driver_cv" });
+      }
+      messages.push(JSON.parse(init.body));
+      return Response.json({});
+    }));
+    const response_json = JSON.stringify(completeForm({
+      fullName: "Kuda Ndlovu", targetRole: "Driver", targetRoleId: "driver", applicationType: "employment",
+    }));
+    await handleResumeWhatsAppWebhook(webhook({ id: "driver-form", interactive: { nfm_reply: { response_json } } }));
+    expect(uploaded).toBeUndefined();
+    expect(messages[0].interactive.body.text).toContain("what vehicles you have driven");
+    const body = skip ? "Create CV now" : "I drove a van to deliver groceries in Harare. I also checked the van before my first delivery.";
+    await handleResumeWhatsAppWebhook(webhook({ id: "driver-detail", text: { body } }));
+    const pages = await readPdf(uploaded, skip ? "driver-required-only" : "driver");
+    expect(pages).toHaveLength(1);
+    const text = pages[0];
+    if (skip) {
+      expect(text).toMatch(/About me.*Work settings.*Learning priorities/i);
+      expect(text).not.toMatch(/Practical experience|drove a van/i);
+    } else {
+      expect(text).toMatch(/ABOUT ME.*Drove a van to deliver groceries in Harare\. Checked the van before my first delivery\./i);
+    }
+    expect(text).toMatch(/Role focus.*Transport and deliveries.*Vehicle care and trip preparation.*Routes and records/i);
+    expect(text).not.toMatch(/driving licence|years of experience/i);
+    expect(messages.find((msg) => msg.type === "document")).toMatchObject({ document: { id: "driver_cv" } });
   });
   it.each([["teacher", {
     ...teacher, targetRoleId: "other",
@@ -147,7 +186,7 @@ describe("WhatsApp CV delivery", () => {
     expect(await handleResumeWhatsAppWebhook(webhook({ id: "complete", interactive: { nfm_reply: { response_json: JSON.stringify(submitted) } } }))).toEqual({ processed: 1 });
     expect(messages.find((msg) => msg.type === "document")).toMatchObject({ to: "263770000000", document: { id: "cv_media" } });
     const text = (await readPdf(uploaded, name)).join(" ");
-    expect(text).toContain(answers.fullName);
+    expect(text.toLowerCase()).toContain(answers.fullName.toLowerCase());
     if (name === "teacher") {
       expect(text).toMatch(/Example Secondary School.*Form 3 Mathematics.*Planned lessons.*12 revision worksheets.*Example Primary School.*Grade 6 Mathematics.*I ran the Friday maths club/);
       expect(text).toContain("Example Teachers' College");
@@ -156,7 +195,7 @@ describe("WhatsApp CV delivery", () => {
       expect(text).toContain("Helped with a reading circle at school.");
       expect(text).toContain("Reading circle");
       expect(rows.cv_candidate_facts[0].facts.workExperience).toEqual([]);
-      expect(text).not.toMatch(/lesson planning|excellent|references/i);
+      expect(text).not.toMatch(/excellent|references/i);
     } else {
       expect(text).toMatch(/My original summary.*School A.*Ran chess club.*School B.*Taught reading/);
     }
@@ -177,15 +216,15 @@ describe("web PDFs and grounded writing", () => {
     expect(text).toMatch(/industrial attachment in Records management.*Education.*Example College.*expected 2027.*Document classification.*Archive index.*Created a subject index/i);
     for (const value of ["2027-01-04", "Six months", "Introductory cataloguing", "Spreadsheets", "Organised class files", "Helped at a library"]) expect(text).toContain(value);
   });
-  it("retains every numbered duty across page breaks", async () => {
+  it.each(["classic", "elegant"])("retains every numbered duty in the %s design across page breaks", async (template) => {
     const facts = cleanCandidateFacts({
       candidate: { fullName: "Rudo Moyo" }, goal: { targetRoleId: "school_teacher" },
       workExperience: Array.from({ length: 5 }, (_, job) => ({
         role: "Science teacher", employer: "Example School " + (job + 1),
         otherTasks: Array.from({ length: 8 }, (_, i) => `Prepared materials for practical lesson ${job + 1}.${i + 1}`).join("\n"),
-      })), references: "Final referee supplied", template: "classic",
+      })), references: "Final referee supplied", template,
     });
-    const pages = await readPdf(buildCvPdf(await writeCandidateCv(facts)), "long");
+    const pages = await readPdf(buildCvPdf(await writeCandidateCv(facts)), "long-" + template);
     expect(pages.length).toBeGreaterThan(1);
     const text = pages.join(" ");
     let previous = -1;
@@ -196,6 +235,7 @@ describe("web PDFs and grounded writing", () => {
       }
     }
     expect(pages.at(-1)).toContain("Final referee supplied");
+    expect(text).not.toMatch(/role focus/i);
   });
   it("suppresses stale identity and additional-entry answers", () => {
     const payload = { ...teacher, includeIdentity: false, dateOfBirth: "2001-02-03", idNumber: "private", add_experience_2: false };

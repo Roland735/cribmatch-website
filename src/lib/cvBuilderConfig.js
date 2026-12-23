@@ -15,6 +15,7 @@ export const EXPERIENCE_TYPES = [
 ];
 
 export const CV_TEMPLATES = [
+  { id: "elegant", title: "Elegant" },
   { id: "classic", title: "Classic" },
   { id: "modern", title: "Modern" },
   { id: "compact", title: "Compact" },
@@ -286,7 +287,7 @@ export function optionsForRole(roleId, source, labels) {
 export function createEmptyCandidateFacts() {
   return {
     schemaVersion: 2,
-    template: "classic",
+    template: "elegant",
     goal: {
       applicationType: "employment",
       targetRoleId: "other",

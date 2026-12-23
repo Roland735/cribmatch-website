@@ -11,7 +11,7 @@ const stageNames = ["Your goal", "Contact details", "Experience", "Education and
 const emptyWork = () => ({ role: "", employer: "", startDate: "", endDate: "", current: false, tasks: [], otherTasks: "", achievement: "", achievementMode: "write_for_me" });
 const emptyEducation = () => ({ level: "", title: "", institution: "", status: "", awardingBody: "", startYear: "", endYear: "", subjects: "", results: "", coursework: "" });
 const emptyFacts = {
-  template: "classic",
+  template: "elegant",
   goal: { applicationType: "employment", targetRoleId: "other", targetRole: "", targetField: "", attachmentStartDate: "", attachmentDuration: "" },
   candidate: { fullName: "", phone: "", email: "", town: "", suburb: "", website: "" }, experienceTypes: [], workExperience: [emptyWork()], practicalTasks: [], education: [emptyEducation()],
   selectedSkills: [], otherSkills: [""], personalQualities: [], languages: [{ name: "", proficiency: "" }], availability: "", projects: [], volunteering: "", awards: "", references: "",

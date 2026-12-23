@@ -24,7 +24,7 @@ export function cleanCandidateFacts(input = {}) {
   const preferences = input?.writingPreferences || {};
   return {
     schemaVersion: 2,
-    template: CV_TEMPLATES.find(({ id }) => id === input.template)?.id || "classic",
+    template: CV_TEMPLATES.find(({ id }) => id === input.template)?.id || "elegant",
     goal: {
       applicationType: asText(goal.applicationType, 60) || "employment",
       targetRoleId: roleId,
@@ -201,6 +201,7 @@ const unique = (items) => [...new Set(items.filter(Boolean))];
 const join = (items, separator) => items.filter(Boolean).join(separator);
 const lines = (value) => String(value || "").split(/\n+/).map((line) => line.trim()).filter(Boolean);
 const lowerInitial = (value) => /^[A-Z][a-z]/.test(value) ? value[0].toLowerCase() + value.slice(1) : value;
+const articleFor = (value) => /^[aeiou]/i.test(value) ? "an" : "a";
 const wordingList = (items) => new Intl.ListFormat("en-GB", { style: "long", type: "conjunction" }).format(items);
 const capitalise = (value) => value.charAt(0).toUpperCase() + value.slice(1);
 const sentence = (value) => value ? capitalise(value.trim()).replace(/([^.!?])$/, "$1.") : "";
@@ -211,9 +212,10 @@ const actions = {
   Checking: "Checked", Assisting: "Assisted", Packing: "Packed", Greeting: "Greeted", Answering: "Answered",
   Taking: "Took", Filing: "Filed", Organising: "Organised", Transporting: "Transported", Making: "Made",
   Following: "Followed", Maintaining: "Maintained", Carrying: "Carried", Reporting: "Reported", Serving: "Served",
-  Preparing: "Prepared", Cleaning: "Cleaned", Delivering: "Delivered", Responding: "Responded", Providing: "Provided",
+  Preparing: "Prepared", Cleaning: "Cleaned", Responding: "Responded", Providing: "Provided",
   Moving: "Moved", Entering: "Entered", Updating: "Updated", Installing: "Installed", Troubleshooting: "Troubleshot",
   Writing: "Wrote", Communicating: "Communicated", Working: "Worked", Solving: "Solved", Restocking: "Restocked",
+  Driving: "Drove", Delivering: "Delivered", Managing: "Managed", Handling: "Handled",
   Caring: "Cared", Sanitising: "Sanitised",
 };
 const taskPhrases = {
@@ -227,8 +229,34 @@ function workBullet(id) {
   const label = TASK_LABELS[id] || id;
   return sentence(taskPhrases[id] || label.replace(/^\w+/, (word) => actions[word] || word));
 }
-function copyEdit(value) {
-  return sentence(value.trim().replace(/^[-•]\s+/, "").replace(/^I (?=(?:taught|helped|planned|created|organised|prepared|made|built|supported|recorded|marked|led|wrote|worked|completed)\b)/i, ""));
+export function editCvActivity(value) {
+  const action = value.trim().replace(/^[-•]\s+/, "")
+    .replace(/^I (?:was responsible for |used to |also )?/i, (prefix, offset, source) => {
+      const next = source.slice(offset + prefix.length);
+      return /^(?:taught|helped|planned|created|organised|prepared|made|built|supported|recorded|marked|led|wrote|worked|completed|drove|delivered|cleaned|checked|served|managed|kept|assisted|handled|used|carried|loaded|maintained|transported|followed)\b/i.test(next) ? "" : prefix;
+    })
+    .replace(/^(?:I was responsible for )?(.+)$/i, (line, rest) => {
+      const [verb] = rest.split(/\s/, 1);
+      const action = actions[capitalise(verb.toLowerCase())];
+      return action && (line !== rest || /^[a-z]+ing\s/i.test(line)) ? action + rest.slice(verb.length) : line;
+    });
+  return sentence(action);
+}
+
+export function writeCvParagraph(value) {
+  return lines(value).flatMap((line) => line.split(/\s*;\s*|(?<=[.!?])\s+(?=I )/))
+    .map(editCvActivity).filter(Boolean).join(" ");
+}
+
+// Group complete duty sentences into readable paragraphs while retaining every
+// duty. Results written by the candidate are added separately by the renderer.
+export function jobParagraphs(duties, result) {
+  const passages = [...duties, result].filter(Boolean);
+  const paragraphs = [];
+  for (let i = 0; i < passages.length; i += 3) {
+    paragraphs.push(passages.slice(i, i + 3).map(sentence).join(" "));
+  }
+  return paragraphs;
 }
 
 function educationEntry(item) {
@@ -248,8 +276,8 @@ export function candidateFactsToPdfData(facts) {
     manualResult: item.achievementMode === "manual",
     heading: join([item.role, item.employer], " | "),
     dates: join([item.startDate, item.current ? "Present" : item.endDate], " – "),
-    duties: unique([...item.tasks.map(workBullet), ...lines(item.otherTasks).map(copyEdit)]),
-    result: item.achievementMode === "manual" ? item.achievement : copyEdit(item.achievement),
+    duties: unique([...item.tasks.map(workBullet), ...lines(item.otherTasks).map(writeCvParagraph)]),
+    result: item.achievementMode === "manual" ? item.achievement : editCvActivity(item.achievement),
   })).filter((item) => item.heading || item.classes || item.dates || item.duties.length || item.result);
   const education = facts.education.filter((item) => item.title || item.level || item.institution || item.coursework || item.subjects || item.results || item.startYear || item.endYear || item.awardingBody);
   const practical = unique(facts.practicalTasks.map((id) => TASK_LABELS[id] || id));
@@ -260,29 +288,44 @@ export function candidateFactsToPdfData(facts) {
   const recent = facts.workExperience.find((item) => item.role);
   const placement = { industrial_attachment: "an industrial attachment", internship: "an internship", apprenticeship: "an apprenticeship" }[goal.applicationType];
   const roleTitle = lowerInitial(role);
-  const article = /^[aeiou]/i.test(roleTitle) ? "an" : "a";
+  const article = articleFor(roleTitle);
   const focusSkills = wordingList(skills.slice(0, 2).map(lowerInitial));
   const profileLines = [];
   if (recent) {
-    const focus = recent.tasks.slice(0, 2).map((id) => (TASK_LABELS[id] || id).toLowerCase());
-    const focusText = recent.classes ? `teaching ${recent.classes}` : focus.join(" and ");
-    if (focusText) profileLines.push(sentence(`${recent.role} with experience ${recent.classes ? "" : "in "}${focusText}`));
-    else if (facts.workExperience.filter((item) => item.role).length > 1) {
-      const roles = unique(facts.workExperience.map((item) => lowerInitial(item.role)));
-      profileLines.push(sentence(`Background in ${wordingList(roles.map((r) => r + " roles"))}`));
+    const otherRoles = unique(facts.workExperience.map((item) => lowerInitial(item.role)));
+    const recentRole = lowerInitial(recent.role);
+    const employer = recent.employer ? ` at ${recent.employer}` : "";
+    profileLines.push(sentence(`Professional background includes work as ${articleFor(recentRole)} ${recentRole}${employer}`));
+    if (recent.classes) profileLines.push(sentence(`Teaching experience covers ${recent.classes}`));
+    else if (recent.tasks.length) {
+      const focus = wordingList(recent.tasks.slice(0, 3).map((id) => lowerInitial(TASK_LABELS[id] || id)));
+      profileLines.push(sentence(`Responsibilities have included ${focus}`));
+    } else if (otherRoles.length > 1) {
+      profileLines.push(sentence(`Other roles include ${wordingList(otherRoles.filter((r) => r !== lowerInitial(recent.role)))}`));
     }
   }
   if (studyTitle) {
     const qualification = /^(?:diploma|degree|certificate|bachelor|master)/i.test(studyTitle);
     const prefix = study.status === "current" ? (qualification ? "Studying towards a" : "Currently studying") : study.status === "completed" ? (qualification ? "Holds a" : "Completed") : "Studies include";
-    profileLines.push(sentence(`${prefix} ${studyTitle}${study.coursework ? ", with coursework in " + study.coursework : ""}`));
+    profileLines.push(sentence(`${prefix} ${studyTitle}${study.institution ? " at " + study.institution : ""}${study.coursework ? ", with coursework in " + study.coursework : ""}`));
   }
-  if (!profileLines.length && skills.length) {
+  if (skills.length && profileLines.length < 3) {
     const context = placement ? `Applicant for ${placement}` : `${role} applicant`;
-    profileLines.push(sentence(`${context} with skills in ${focusSkills}`));
+    profileLines.push(sentence(profileLines.length ? `Relevant skills include ${focusSkills}` : `${context} with skills in ${focusSkills}`));
   }
-  if (!profileLines.length && facts.projects[0]?.name) profileLines.push(sentence(`Project work includes ${facts.projects[0].name}`));
-  if (!profileLines.length && practical.length) profileLines.push(sentence(`Practical skills include ${practical.slice(0, 3).map((s) => s.toLowerCase()).join(", ")}`));
+  if (facts.projects[0]?.name && profileLines.length < 3) {
+    profileLines.push(sentence(`Project work includes ${facts.projects[0].name}`));
+  }
+  if (practical.length && profileLines.length < 3) {
+    profileLines.push(sentence(`Practical skills include ${wordingList(practical.slice(0, 3).map(lowerInitial))}`));
+  }
+  if (facts.practicalActivity && profileLines.length < 2) {
+    const activity = writeCvParagraph(facts.practicalActivity);
+    if (/^Drove\b/i.test(activity)) profileLines.push(sentence(`${role} applicant with practical driving experience`));
+    else if (/^Taught\b/i.test(activity)) profileLines.push(sentence(`${role} applicant with practical teaching experience`));
+    else if (!profileLines.length) profileLines.push(sentence(`Candidate for a ${roleTitle} role with practical experience described below`));
+    if (profileLines.length === 1) profileLines.push(sentence(`Seeking to build on this experience in ${article} ${roleTitle} role`));
+  }
   const aim = placement ? `Seeking ${placement}${goal.targetField ? " in " + goal.targetField : ""}` : `Seeking ${article} ${roleTitle} position`;
   const practicalFocus = wordingList(practical.slice(0, 3).map(lowerInitial));
   let purpose = "to gain further experience in this field";
@@ -294,18 +337,18 @@ export function candidateFactsToPdfData(facts) {
   const objective = sentence(`${aim}${purpose.startsWith("drawing") ? "," : ""} ${purpose}`);
   const educationFirst = placement || !jobs.length;
   return {
-    fullName: candidate.fullName, targetRole: role, email: candidate.email, phone: candidate.phone,
+    fullName: candidate.fullName, targetRole: role, targetRoleId: goal.targetRoleId, email: candidate.email, phone: candidate.phone,
     dateOfBirth: candidate.dateOfBirth, idNumber: candidate.idNumber, links: candidate.website,
     location: join([candidate.suburb, candidate.town], ", "), template: facts.template, provider: "template",
     sectionOrder: educationFirst ? ["profile", "objective", "education", "projects", "practical", "skills", "experience"] : ["profile", "objective", "experience", "education"],
     objective: !pref.includeObjective ? "" : pref.objectiveMode === "manual" ? pref.objectiveText : objective,
-    profile: pref.profileMode === "manual" ? pref.profileText : profileLines.slice(0, 2).join(" "),
+    profile: pref.profileMode === "manual" ? pref.profileText : profileLines.slice(0, 3).join(" "),
     jobs, education: education.map(educationEntry).join("\n\n"), coursework: facts.coursework.join("\n"),
     skills: skills.join(", "), qualities: qualities.join(", "), technologies: facts.technologies,
-    practicalSkills: practical.join(", "), practicalActivity: copyEdit(facts.practicalActivity),
-    projects: facts.projects.map((item) => join([item.name, item.mode === "manual" ? item.description : copyEdit(item.description)], "\n")).join("\n\n"),
+    practicalSkills: practical.join(", "), practicalActivity: writeCvParagraph(facts.practicalActivity),
+    projects: facts.projects.map((item) => join([item.name, item.mode === "manual" ? item.description : writeCvParagraph(item.description)], "\n")).join("\n\n"),
     languages: facts.languages.map((item) => join([item.name, item.proficiency], " – ")).join("\n"),
-    volunteering: lines(facts.volunteering).map(copyEdit).join("\n"), awards: facts.awards, references: facts.references,
+    volunteering: lines(facts.volunteering).map(editCvActivity).join("\n"), awards: facts.awards, references: facts.references,
     certifications: facts.certifications, availability: join([facts.availability, goal.attachmentStartDate && `Start: ${goal.attachmentStartDate}`, goal.attachmentDuration && `Duration: ${goal.attachmentDuration}`], "\n"),
     field: goal.targetField,
   };
@@ -345,7 +388,7 @@ export async function writeCandidateCv(facts) {
     job.duties.forEach((line, j) => add(`job_${i}_duty_${j}`, line, (v) => { job.duties[j] = v; }));
     if (!job.manualResult) add(`job_${i}_result`, job.result, (v) => { job.result = v; });
   });
-  const projectText = facts.projects.map((p) => p.mode === "manual" ? p.description : copyEdit(p.description));
+  const projectText = facts.projects.map((p) => p.mode === "manual" ? p.description : writeCvParagraph(p.description));
   facts.projects.forEach((p, i) => {
     if (p.mode !== "manual") add(`project_${i}`, projectText[i], (v) => { projectText[i] = v; });
   });
