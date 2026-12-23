@@ -455,9 +455,9 @@ function cleanFlowData(flowReply, senderPhone) {
 
 function paymentButtons(id) {
   return [
+    { id: `CV_WEB_${id}`, title: "Pay with Paynow" },
     { id: `CV_PAY_${id}`, title: "Pay with EcoCash" },
     { id: `CV_CHECK_${id}`, title: "Check payment" },
-    { id: `CV_WEB_${id}`, title: "Other payment option" },
   ];
 }
 
@@ -483,7 +483,7 @@ async function deliverCv(db, { data, structuredFacts, from, inboundMessageId }) 
     accessKey, priceCents, phoneDigits: from, filename, createdAt: now, expiresAt };
   await db.collection("cv_versions").insertOne(version);
   if (priceCents) {
-    await sendActionButtons(from, `Your CV details are saved. Pay USD ${(priceCents / 100).toFixed(2)} via EcoCash to generate your CV and receive it here. Paynow can send a secure prompt to this WhatsApp number if it is registered for EcoCash.`, paymentButtons(id));
+    await sendActionButtons(from, `Your CV details are saved. Pay USD ${(priceCents / 100).toFixed(2)} via Paynow before your CV is generated. Choose Pay with Paynow to open the same secure checkout used on our website and select an available payment method, or choose Pay with EcoCash for a prompt here. Your CV will be sent after payment is confirmed.`, paymentButtons(id));
     return;
   }
   const pdf = await generateWhatsAppPdf(db, version, structuredFacts || data);

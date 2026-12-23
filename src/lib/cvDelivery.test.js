@@ -168,8 +168,16 @@ describe("WhatsApp CV delivery", () => {
     expect(version.pdf).toBeUndefined();
     expect(rows.cv_generated_wording).toBeUndefined();
     expect(messages[0].interactive.body.text).toContain("USD 2.50");
+    expect(messages[0].interactive.action.buttons.map(({ reply }) => reply.title)).toEqual([
+      "Pay with Paynow", "Pay with EcoCash", "Check payment",
+    ]);
+    expect(messages[0].interactive.body.text).toContain("same secure checkout used on our website");
 
     await handleResumeWhatsAppWebhook(webhook({ id: "foreign", from: "263771111111", text: { body: "CV_PAY_" + version._id } }));
+    expect(rows.cv_payment_orders).toBeUndefined();
+    await handleResumeWhatsAppWebhook(webhook({ id: "web-checkout", text: { body: "CV_WEB_" + version._id } }));
+    expect(messages.find((message) => message.text?.body?.includes("/cv/checkout/"))?.text.body)
+      .toContain("/cv/checkout/" + version._id + "?key=" + encodeURIComponent(version.accessKey));
     expect(rows.cv_payment_orders).toBeUndefined();
     await handleResumeWhatsAppWebhook(webhook({ id: "pay", text: { body: "CV_PAY_" + version._id } }));
     expect(rows.cv_payment_orders[0]).toMatchObject({ method: "ecocash", status: "pending" });
