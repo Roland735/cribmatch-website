@@ -37,7 +37,7 @@ Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/bui
 
 ## CribMatch CV on WhatsApp
 
-The public homepage starts a native WhatsApp Flow for CV details. A customer sends `START`, fills in and submits one in-app form, and receives a searchable A4 CV in WhatsApp. CV generation is free during testing; no payment or Paynow step is used.
+The public homepage starts a native WhatsApp Flow for CV details. A customer sends `START`, fills in and submits one in-app form, and receives a searchable A4 CV in WhatsApp. CVs can be free during testing or unlocked with Paynow after the CV price is configured.
 
 The WhatsApp webhook must point to `https://<your-domain>/api/webhooks/whatsapp` and the Meta app must be subscribed to the WhatsApp `messages` webhook field. Keep the existing WhatsApp API token, phone number ID, webhook verify token, and MongoDB URI. Add the existing Meta app secret to the deployment environment as:
 
@@ -52,6 +52,14 @@ The existing WhatsApp forms send the Elegant A4 CV with a sidebar for profile, c
 The homepage offers both **Build on WhatsApp** and **Build on this website**. The website path is a six-stage guided form at `/cv/build`. It keeps work facts, education, skills, personal qualities, writing preferences, generated wording, PDF version, and generation status in separate MongoDB collections. Experience, education, and languages support additional entries. The website offers Elegant, Classic, Modern and Compact designs, with classroom duties and skills available under School teacher. Suggested tasks and qualities start unchecked. Blank date-of-birth and identity-number fields are not requested in the default journey. A draft can be downloaded, approved, edited by revisiting the form, or tailored to another role. Website drafts and their records expire after 30 days; the PDF access link uses a random key.
 
 Gemini wording help is optional and requires the candidate's explicit checkbox consent in the website form. Only professional wording inputs are sent to Gemini; contact information is excluded. The template writer remains available when the candidate opts out or Gemini is unavailable.
+
+### Preview, Paynow and CV dashboard
+
+Open `/cv/preview` to see a fictional, fully filled teacher application and its PDF without WhatsApp, an account or a charge. The preview calls the same renderer used by WhatsApp. Signed-in admins can open `/admin/cvs` to review saved answers, PDFs, payment status and gross verified CV receipts. CV answers and files expire after 30 days; the payment ledger remains available for reconciliation and stores no candidate contact details.
+
+Set `CV_PRICE_USD` to the intended price, such as `2.50`, to enable checkout for new CVs. Leave it unset for free CVs. Configure `APP_BASE_URL` with the public HTTPS site. Set `CV_PAYNOW_INTEGRATION_ID` and `CV_PAYNOW_INTEGRATION_KEY` for a USD Paynow merchant integration, or use the existing `PAYNOW_INTEGRATION_ID` and `PAYNOW_INTEGRATION_KEY` environment variables. CV checkout does not use the listing payment test bypass. Use a Paynow test integration when validating it.
+
+Paynow posts signed updates to `/api/cv/payment/callback`. The checkout also has a check-payment action for pending transactions. Only a provider-confirmed payment unlocks a paid CV. WhatsApp sends a checkout link and attempts to send the PDF when the sale is confirmed. The customer can download it from the checkout page even if WhatsApp delivery is unavailable.
 
 ### Optional Gemini CV wording polish
 

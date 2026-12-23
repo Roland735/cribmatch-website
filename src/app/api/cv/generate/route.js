@@ -3,12 +3,15 @@ import clientPromise from "@/lib/mongodb";
 import { buildCvPdf } from "@/lib/cvPdf";
 import { cleanCandidateFacts, generatedWording, normalizeCandidatePhone, writeCandidateCv } from "@/lib/cvWriting";
 
+import { cvPriceCents } from "@/lib/cvPayments";
+
 export const runtime = "nodejs";
 
 export async function POST(request) {
   let jobId = "";
   try {
     const body = await request.json();
+    const priceCents = cvPriceCents();
     const facts = cleanCandidateFacts(body?.facts);
     if (!facts.candidate.fullName || !facts.candidate.phone || !facts.goal.targetRole) {
       return Response.json({ error: "Full name, phone number, and target job are required." }, { status: 400 });
@@ -24,7 +27,10 @@ export async function POST(request) {
     await jobs.createIndex({ idempotencyKey: 1 }, { unique: true }).catch(() => {});
     await Promise.all(["cv_candidate_facts", "cv_writing_preferences", "cv_generated_wording", "cv_versions"].map((name) => db.collection(name).createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }).catch(() => {})));
     const existing = await jobs.findOne({ idempotencyKey });
-    if (existing?.status === "completed" && existing.versionId) return Response.json({ id: existing.versionId, key: existing.accessKey, reused: true });
+    if (existing?.status === "completed" && existing.versionId) {
+      const version = await db.collection("cv_versions").findOne({ _id: existing.versionId }, { projection: { priceCents: 1 } });
+      if (version) return Response.json({ id: existing.versionId, key: existing.accessKey, priceCents: version.priceCents ?? null, reused: true });
+    }
     if (existing?.status === "processing") return Response.json({ error: "This draft is already being prepared. Please wait a moment." }, { status: 409 });
     const id = crypto.randomUUID();
     const accessKey = crypto.randomBytes(32).toString("base64url");
@@ -43,9 +49,9 @@ export async function POST(request) {
     const wording = await writeCandidateCv(facts);
     await generatedCollection.insertOne({ _id: id, candidateRecordId, wording: generatedWording(wording), provider: wording.provider, createdAt: new Date(), expiresAt: factsDoc.expiresAt });
     const pdf = buildCvPdf(wording);
-    await versions.insertOne({ _id: id, candidateRecordId, status: "draft", accessKey, pdf, filename: `${facts.candidate.fullName.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "CribMatch-CV"}.pdf`, createdAt: now, expiresAt: factsDoc.expiresAt });
+    await versions.insertOne({ _id: id, candidateRecordId, status: "draft", channel: "web", accessKey, priceCents, pdf, filename: `${facts.candidate.fullName.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "CribMatch-CV"}.pdf`, createdAt: now, expiresAt: factsDoc.expiresAt });
     await jobs.updateOne({ idempotencyKey }, { $set: { status: "completed", versionId: id, accessKey, updatedAt: new Date(), completedAt: new Date() } });
-    return Response.json({ id, key: accessKey });
+    return Response.json({ id, key: accessKey, priceCents });
   } catch {
     console.error("[cv-builder] CV draft creation failed");
     if (jobId) {

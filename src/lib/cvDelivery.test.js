@@ -9,6 +9,8 @@ import { cleanCandidateFacts, candidateFactsFromFlowPayload, writeCandidateCv } 
 const db = vi.hoisted(() => ({ collection: vi.fn() }));
 vi.mock("@/lib/mongodb", () => ({ default: Promise.resolve({ db: () => db }) }));
 import { handleResumeWhatsAppWebhook } from "./whatsappResumeBuilder";
+import { GET as previewCv } from "@/app/api/cv/preview/route";
+import { GET as getCvVersion } from "@/app/api/cv/version/[id]/route";
 import { POST as generateWebCv } from "@/app/api/cv/generate/route";
 
 const teacher = {
@@ -91,6 +93,7 @@ async function readPdf(bytes, sample) {
 
 beforeEach(() => {
   vi.stubEnv("GEMINI_API_KEY", "");
+  vi.stubEnv("CV_PRICE_USD", "");
   vi.stubEnv("WHATSAPP_API_TOKEN", "test");
   vi.stubEnv("WHATSAPP_PHONE_NUMBER_ID", "123");
   vi.stubEnv("WHATSAPP_BUSINESS_ACCOUNT_ID", "456");
@@ -117,6 +120,24 @@ function webhook(message) {
 }
 
 describe("WhatsApp CV delivery", () => {
+  it("records a priced WhatsApp CV and sends a checkout link before the PDF", async () => {
+    vi.stubEnv("CV_PRICE_USD", "2.50");
+    vi.stubEnv("APP_BASE_URL", "https://example.invalid");
+    const rows = storage();
+    const messages = [];
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      expect(url).toMatch(/\/messages$/);
+      messages.push(JSON.parse(init.body));
+      return Response.json({});
+    }));
+    const answers = { fullName: "Fictional Teacher", targetRole: "Teacher", profile: "Teaches Form Three Mathematics and prepares weekly practice exercises." };
+    const response_json = JSON.stringify(answers);
+    await handleResumeWhatsAppWebhook(webhook({ id: "priced", interactive: { nfm_reply: { response_json } } }));
+    expect(rows.cv_versions[0]).toMatchObject({ priceCents: 250, channel: "whatsapp" });
+    expect(messages[0].text.body).toContain("USD 2.50");
+    expect(messages[0].text.body).toContain("https://example.invalid/cv/checkout/" + rows.cv_versions[0]._id);
+    expect(messages).toHaveLength(1);
+  });
   it("preserves the original structured Flow asset", () => {
     expect(JSON.parse(readFileSync("cribmatch-full-cv-builder-v2.flow.json", "utf8"))).toEqual(CV_FLOW_V2_JSON);
   });
@@ -207,6 +228,31 @@ describe("WhatsApp CV delivery", () => {
 });
 
 describe("web PDFs and grounded writing", () => {
+  it("previews the filled-in teacher application without WhatsApp, storage or payment", async () => {
+    vi.stubEnv("CV_PRICE_USD", "2.50");
+    vi.stubGlobal("fetch", vi.fn(() => { throw Error("Preview must be local"); }));
+    const result = previewCv();
+    expect(result.status).toBe(200);
+    const pages = await readPdf(Buffer.from(await result.arrayBuffer()), "complete-teacher-sample");
+    const text = pages.join(" ");
+    expect(text).toMatch(/Example Heights Secondary School.*Example Valley Primary School.*Example Teachers/i);
+    expect(text).toContain("Form 3 revision pack");
+    expect(text).toContain("Pat Moyo");
+  });
+
+  it("gates the candidate download and unlocks it after verified payment", async () => {
+    const version = { _id: "draft", accessKey: "demo-key", priceCents: 250, filename: "example.pdf", pdf: Buffer.from("%PDF-test") };
+    let order = { status: "pending" };
+    db.collection.mockImplementation((name) => ({ findOne: async () => name === "cv_versions" ? version : order }));
+    const params = { id: version._id };
+    const request = new Request("http://localhost/api/cv/version/draft?key=demo-key");
+    expect((await getCvVersion(request, { params })).status).toBe(402);
+    order = { status: "paid" };
+    const paid = await getCvVersion(request, { params });
+    expect(paid.status).toBe(200);
+    expect(await paid.text()).toBe("%PDF-test");
+    expect((await getCvVersion(new Request("http://localhost/api/cv/version/draft?key=wrong"), { params })).status).toBe(404);
+  });
   it("generates an attachment CV through the web API", async () => {
     const rows = storage();
     const facts = candidateFactsFromFlowPayload(student);

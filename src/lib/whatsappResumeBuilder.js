@@ -3,6 +3,8 @@ import clientPromise from "@/lib/mongodb";
 import { candidateFactsFromFlowPayload, editCvActivity, generatedWording, writeCvParagraph, normalizeCandidatePhone, writeCandidateCv } from "@/lib/cvWriting";
 
 import { buildCvPdf } from "@/lib/cvPdf";
+import { cvPdfBytes } from "@/lib/cvVersionAccess";
+import { cvBaseUrl, cvCheckoutPath, cvPaymentIsPaid, cvPriceCents } from "@/lib/cvPayments";
 export { buildCvPdf };
 
 const GRAPH_VERSION = "v24.0";
@@ -456,22 +458,50 @@ async function deliverCv(db, { data, structuredFacts, from, inboundMessageId }) 
   await db.collection("cv_whatsapp_submissions").insertOne({ phone: from, data: pdfData, createdAt: now, updatedAt: now });
   const filename = `${data.fullName.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "CribMatch-CV"}.pdf`;
   const pdf = buildCvPdf(pdfData);
+  const priceCents = cvPriceCents();
+  const id = crypto.randomUUID();
+  const accessKey = crypto.randomBytes(32).toString("base64url");
+  const candidateRecordId = crypto.randomUUID();
+  const expiresAt = new Date(now.getTime() + 30 * 86400000);
+  await db.collection("cv_generation_jobs").updateOne({ _id: inboundMessageId }, { $setOnInsert: {
+    _id: inboundMessageId, idempotencyKey: `wa:${inboundMessageId}`, channel: "whatsapp", status: "processing", createdAt: now,
+  }, $set: { updatedAt: now } }, { upsert: true });
+  await db.collection("cv_candidate_facts").insertOne({
+    _id: candidateRecordId, versionId: id, candidatePhoneDigits: normalizeCandidatePhone(from), facts: structuredFacts || data, createdAt: now, expiresAt,
+  });
   if (structuredFacts) {
-    const id = crypto.randomUUID();
-    const candidateRecordId = crypto.randomUUID();
-    const expiresAt = new Date(now.getTime() + 30 * 86400000);
-    await db.collection("cv_generation_jobs").updateOne({ _id: inboundMessageId }, { $setOnInsert: { _id: inboundMessageId, channel: "whatsapp", status: "processing", createdAt: now }, $set: { updatedAt: now } }, { upsert: true });
-    await db.collection("cv_candidate_facts").insertOne({ _id: candidateRecordId, versionId: id, candidatePhoneDigits: normalizeCandidatePhone(from), facts: structuredFacts, createdAt: now, expiresAt });
     await db.collection("cv_writing_preferences").insertOne({ _id: id, candidateRecordId, preferences: structuredFacts.writingPreferences, createdAt: now, expiresAt });
-    await db.collection("cv_generated_wording").insertOne({ _id: id, candidateRecordId, wording: generatedWording(pdfData), provider: pdfData.provider, createdAt: now, expiresAt });
-    await db.collection("cv_versions").insertOne({ _id: id, candidateRecordId, status: "draft", channel: "whatsapp", accessKey: crypto.randomBytes(32).toString("base64url"), phoneDigits: from, pdf, filename, createdAt: now, expiresAt });
-    await db.collection("cv_generation_jobs").updateOne({ _id: inboundMessageId }, { $set: { status: "completed", versionId: id, updatedAt: new Date(), completedAt: new Date() } });
+  }
+  await db.collection("cv_generated_wording").insertOne({ _id: id, candidateRecordId, wording: generatedWording(pdfData), provider: pdfData.provider || "template", createdAt: now, expiresAt });
+  await db.collection("cv_versions").insertOne({ _id: id, candidateRecordId, status: "draft", channel: "whatsapp", accessKey, priceCents, phoneDigits: from, pdf, filename, createdAt: now, expiresAt });
+  await db.collection("cv_generation_jobs").updateOne({ _id: inboundMessageId }, { $set: { status: "completed", versionId: id, updatedAt: new Date(), completedAt: new Date() } });
+  if (priceCents) {
+    await sendText(from, `Your CV is ready. Pay USD ${(priceCents / 100).toFixed(2)} with Paynow to unlock your PDF:\n${cvBaseUrl() + cvCheckoutPath(id, accessKey)}`);
+    return;
   }
   await sendPdf(from, pdf, filename, "Your CribMatch CV draft is ready to review.");
   await sendActionButtons(from, "Your CV is attached. You can build another CV or delete your saved details.", [
     { id: "START", title: "Make another CV" },
     { id: "DELETE", title: "Delete my data" },
   ]);
+}
+
+export async function sendPaidCvOnWhatsApp(db, order) {
+  if (!cvPaymentIsPaid(order) || order.channel !== "whatsapp") return;
+  const orders = db.collection("cv_payment_orders");
+  const version = await db.collection("cv_versions").findOne({ _id: order._id, expiresAt: { $gt: new Date() } });
+  if (!version?.phoneDigits || version.priceCents !== order.priceCents) return;
+  const claim = await orders.updateOne({
+    _id: order._id, status: order.status, whatsappDelivery: { $exists: false },
+  }, { $set: { whatsappDelivery: "sending" } });
+  if (!claim.modifiedCount) return;
+  try {
+    const pdf = cvPdfBytes(version.pdf);
+    await sendPdf(version.phoneDigits, pdf, version.filename, "Payment confirmed. Your CribMatch CV is attached.");
+    await orders.updateOne({ _id: order._id }, { $set: { whatsappDelivery: "sent" } });
+  } catch {
+    await orders.updateOne({ _id: order._id }, { $unset: { whatsappDelivery: "" } });
+  }
 }
 
 async function handleIncomingMessage(db, { id: inboundMessageId, from, text, flowReply }) {

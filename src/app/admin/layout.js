@@ -36,6 +36,7 @@ export default async function AdminLayout({ children }) {
               >
                 Listings
               </Link>
+              <Link href="/admin/cvs" className="rounded-xl px-3 py-2 transition hover:bg-white/5 hover:text-white">CV payments and submissions</Link>
               <Link
                 href="/admin/locations"
                 className="rounded-xl px-3 py-2 transition hover:bg-white/5 hover:text-white"

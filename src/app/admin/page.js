@@ -15,7 +15,8 @@ export default async function AdminPage() {
         Admin dashboard
       </h1>
       <p className="mt-2 text-sm text-slate-300">Create listings, review activity, and manage pricing.</p>
-      <div className="mt-4">
+      <div className="mt-4 flex flex-wrap gap-2">
+        <Link href="/admin/cvs" className="inline-flex items-center justify-center rounded-full border border-white/15 px-4 py-2 text-sm font-semibold text-slate-50 hover:bg-white/5">CV payments and submissions</Link>
         <Link
           href="/admin/contacts"
           className="inline-flex items-center justify-center rounded-full border border-white/15 px-4 py-2 text-sm font-semibold text-slate-50 transition hover:border-white/30 hover:bg-white/5"
