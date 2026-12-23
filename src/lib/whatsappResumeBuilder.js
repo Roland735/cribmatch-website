@@ -3,8 +3,9 @@ import clientPromise from "@/lib/mongodb";
 import { candidateFactsFromFlowPayload, candidateFactsToPdfData, editCvActivity, generatedWording, writeCvParagraph, normalizeCandidatePhone, writeCandidateCv } from "@/lib/cvWriting";
 
 import { buildCvPdf } from "@/lib/cvPdf";
+import { getCvPriceCents } from "@/lib/cvPricing";
 import { cvPdfBytes } from "@/lib/cvVersionAccess";
-import { cvBaseUrl, cvCheckoutPath, cvPaymentIsPaid, cvPriceCents, refreshCvPayment, startCvPayment } from "@/lib/cvPayments";
+import { cvBaseUrl, cvCheckoutPath, cvPaymentIsPaid, refreshCvPayment, startCvPayment } from "@/lib/cvPayments";
 export { buildCvPdf };
 
 const GRAPH_VERSION = "v24.0";
@@ -463,7 +464,7 @@ function paymentButtons(id) {
 async function deliverCv(db, { data, structuredFacts, from, inboundMessageId }) {
   const now = new Date();
   const filename = `${data.fullName.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "CribMatch-CV"}.pdf`;
-  const priceCents = cvPriceCents();
+  const priceCents = await getCvPriceCents(db);
   const id = crypto.randomUUID();
   const accessKey = crypto.randomBytes(32).toString("base64url");
   const candidateRecordId = crypto.randomUUID();

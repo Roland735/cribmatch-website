@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Paynow } from "paynow";
 
+const callbackPath = "/api/cv/payment/callback";
 const gateway = "https://www.paynow.co.zw/interface/initiatetransaction";
 const mobileGateway = "https://www.paynow.co.zw/interface/remotetransaction";
 const collected = new Set(["paid", "awaiting delivery", "delivered"]);
@@ -8,37 +9,44 @@ const reversed = new Set(["refunded", "disputed", "cancelled"]);
 const readStatus = (value) => String(value || "").trim().toLowerCase();
 const statusRank = { "awaiting delivery": 1, delivered: 2, paid: 3, disputed: 4, refunded: 5, cancelled: 5 };
 
-export function cvPriceCents() {
-  const price = process.env.CV_PRICE_USD?.trim();
-  if (!price) return null;
-  const cents = parseCents(price);
-  if (!cents) throw Error("Invalid CV price configuration");
-  return cents;
-}
-
 function parseCents(value) {
   if (!/^\d{1,6}(\.\d{1,2})?$/.test(String(value))) return null;
   return Math.round(Number(value) * 100);
 }
 
+function publicHttpsOrigin(value) {
+  if (!value?.trim()) return null;
+  try {
+    const url = new URL(value.trim());
+    if (url.protocol === "https:" && !url.username && !url.password && url.hostname.includes(".") &&
+        !/^(?:\d+\.){3}\d+$/.test(url.hostname) && !/\.(?:local|localhost|internal)$/.test(url.hostname)) return url.origin;
+  } catch { /* Try the next configured origin. */ }
+  return null;
+}
+
+function configuredCvOrigin() {
+  const productionHost = process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim();
+  return [process.env.APP_BASE_URL, process.env.NEXTAUTH_URL, productionHost ? "https://" + productionHost : null]
+    .map(publicHttpsOrigin).find(Boolean) || null;
+}
+
+function cvMerchantCredentials() {
+  const pairs = [
+    [process.env.CV_PAYNOW_INTEGRATION_ID, process.env.CV_PAYNOW_INTEGRATION_KEY],
+    [process.env.PAYNOW_INTEGRATION_ID, process.env.PAYNOW_INTEGRATION_KEY],
+  ];
+  return pairs.map((pair) => pair.map((value) => value?.trim())).find(([id, key]) => id && key) || null;
+}
+
 export function cvBaseUrl() {
-  const url = new URL(process.env.APP_BASE_URL || process.env.NEXTAUTH_URL || "https://cribmatch.app");
-  if (url.protocol !== "https:" && url.hostname !== "localhost") throw Error("Invalid site URL");
-  return url.origin;
+  const origin = configuredCvOrigin();
+  if (!origin) throw Error("CV payments need a public HTTPS site URL");
+  return origin;
 }
 
 export function cvPaymentSetup() {
-  const missing = [];
-  try { if (!cvPriceCents()) missing.push("CV_PRICE_USD"); }
-  catch { missing.push("a valid CV_PRICE_USD"); }
-  if (!(process.env.CV_PAYNOW_INTEGRATION_ID && process.env.CV_PAYNOW_INTEGRATION_KEY) &&
-      !(process.env.PAYNOW_INTEGRATION_ID && process.env.PAYNOW_INTEGRATION_KEY)) missing.push("Paynow merchant credentials");
-  try {
-    const supplied = process.env.APP_BASE_URL || process.env.NEXTAUTH_URL;
-    const url = new URL(supplied);
-    if (url.protocol !== "https:" || ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) missing.push("a public HTTPS APP_BASE_URL");
-  } catch { missing.push("a public HTTPS APP_BASE_URL"); }
-  return missing;
+  const origin = configuredCvOrigin();
+  return { credentialsConfigured: Boolean(cvMerchantCredentials()), callbackUrl: origin ? origin + callbackPath : null };
 }
 
 export function cvCheckoutPath(id, key) {
@@ -46,11 +54,9 @@ export function cvCheckoutPath(id, key) {
 }
 
 function client(resultUrl, returnUrl) {
-  const dedicated = process.env.CV_PAYNOW_INTEGRATION_ID && process.env.CV_PAYNOW_INTEGRATION_KEY;
-  const id = dedicated ? process.env.CV_PAYNOW_INTEGRATION_ID : process.env.PAYNOW_INTEGRATION_ID;
-  const key = dedicated ? process.env.CV_PAYNOW_INTEGRATION_KEY : process.env.PAYNOW_INTEGRATION_KEY;
-  if (!id || !key) throw Error("Paynow credentials are missing");
-  return new Paynow(id, key, resultUrl, returnUrl);
+  const credentials = cvMerchantCredentials();
+  if (!credentials) throw Error("Paynow credentials are missing");
+  return new Paynow(...credentials, resultUrl, returnUrl);
 }
 
 function paynowUrl(value) {
@@ -90,8 +96,7 @@ export async function startCvPayment(db, version, mobile = null) {
   let declined = false;
   try {
     const base = cvBaseUrl();
-    const paynow = client(base + "/api/cv/payment/callback", base + cvCheckoutPath(version._id, version.accessKey));
-    if (base.startsWith("http:") && mobile) throw Error("EcoCash requires a public HTTPS callback URL");
+    const paynow = client(base + callbackPath, base + cvCheckoutPath(version._id, version.accessKey));
     const payment = paynow.createPayment(order.reference, mobile?.email);
     payment.add("CribMatch CV PDF", order.priceCents / 100);
     const payload = mobile ? paynow.buildMobile(payment, mobile.phone, "ecocash") : paynow.build(payment);

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Paynow } from "paynow";
-import { applyCvPaymentUpdate, cvPaymentIsPaid, refreshCvPayment, startCvPayment } from "./cvPayments";
+import { applyCvPaymentUpdate, cvBaseUrl, cvPaymentIsPaid, cvPaymentSetup, refreshCvPayment, startCvPayment } from "./cvPayments";
 
 const key = "fictional-test-key";
 const signer = new Paynow("123", key);
@@ -34,6 +34,31 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 describe("CV Paynow checkout", () => {
+  it("uses regular Paynow credentials and the Vercel production domain when local URLs cannot receive callbacks", async () => {
+    vi.stubEnv("CV_PAYNOW_INTEGRATION_ID", "");
+    vi.stubEnv("CV_PAYNOW_INTEGRATION_KEY", "");
+    vi.stubEnv("PAYNOW_INTEGRATION_ID", " 123 ");
+    vi.stubEnv("PAYNOW_INTEGRATION_KEY", " " + key + " ");
+    vi.stubEnv("APP_BASE_URL", "http://localhost:3000");
+    vi.stubEnv("NEXTAUTH_URL", "http://localhost:3000");
+    vi.stubEnv("VERCEL_PROJECT_PRODUCTION_URL", "cv.example.invalid");
+    expect(cvBaseUrl()).toBe("https://cv.example.invalid");
+    expect(cvPaymentSetup()).toEqual({
+      credentialsConfigured: true,
+      callbackUrl: "https://cv.example.invalid/api/cv/payment/callback",
+    });
+    vi.stubGlobal("fetch", vi.fn(async (_url, options) => {
+      expect(options.body.get("id")).toBe("123");
+      expect(options.body.get("resulturl")).toBe("https://cv.example.invalid/api/cv/payment/callback");
+      return new Response(signed({
+        status: "Ok", browserurl: "https://www.paynow.co.zw/Payment/Confirm/123",
+        pollurl: "https://www.paynow.co.zw/interface/checkpayment/?guid=mock",
+      }));
+    }));
+    expect(await startCvPayment(repository(), { _id: "cv-2", accessKey: "secret", priceCents: 250 }))
+      .toMatchObject({ status: "pending" });
+  });
+
   it("reuses checkout and only confirms a signed matching payment", async () => {
     const db = repository();
     const version = { _id: "cv-1", accessKey: "cv-key", priceCents: 250, channel: "whatsapp" };

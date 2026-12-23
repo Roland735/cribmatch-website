@@ -94,7 +94,6 @@ async function readPdf(bytes, sample) {
 
 beforeEach(() => {
   vi.stubEnv("GEMINI_API_KEY", "");
-  vi.stubEnv("CV_PRICE_USD", "");
   vi.stubEnv("WHATSAPP_API_TOKEN", "test");
   vi.stubEnv("WHATSAPP_PHONE_NUMBER_ID", "123");
   vi.stubEnv("WHATSAPP_BUSINESS_ACCOUNT_ID", "456");
@@ -102,8 +101,8 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
-function storage() {
-  const rows = {};
+function storage(priceCents = null) {
+  const rows = priceCents === null ? {} : { cv_settings: [{ _id: "cv-pricing", priceCents }] };
   const sessions = new Map();
   db.collection.mockImplementation((name) => ({
     createIndex: vi.fn(async () => {}),
@@ -134,13 +133,12 @@ function webhook(message) {
 
 describe("WhatsApp CV delivery", () => {
   it("starts an EcoCash request in chat and generates the PDF only after confirmed payment", async () => {
-    vi.stubEnv("CV_PRICE_USD", "2.50");
     vi.stubEnv("APP_BASE_URL", "https://example.invalid");
     vi.stubEnv("CV_PAYNOW_INTEGRATION_ID", "123");
     vi.stubEnv("CV_PAYNOW_INTEGRATION_KEY", "test-key");
     const signer = new Paynow("123", "test-key");
     const signed = (fields) => new Response(new URLSearchParams({ ...fields, hash: signer.generateHash(fields, "test-key") }));
-    const rows = storage();
+    const rows = storage(250);
     const messages = [];
     const pollurl = "https://www.paynow.co.zw/interface/checkpayment/?guid=test";
     let uploads = 0;
@@ -276,7 +274,6 @@ describe("WhatsApp CV delivery", () => {
 
 describe("web PDFs and grounded writing", () => {
   it("previews the filled-in teacher application without WhatsApp, storage or payment", async () => {
-    vi.stubEnv("CV_PRICE_USD", "2.50");
     vi.stubGlobal("fetch", vi.fn(() => { throw Error("Preview must be local"); }));
     const result = previewCv();
     expect(result.status).toBe(200);
@@ -301,10 +298,12 @@ describe("web PDFs and grounded writing", () => {
     expect((await getCvVersion(new Request("http://localhost/api/cv/version/draft?key=wrong"), { params })).status).toBe(404);
   });
   it("generates an attachment CV through the web API", async () => {
-    const rows = storage();
+    const rows = storage(350);
     const facts = candidateFactsFromFlowPayload(student);
     const result = await generateWebCv(new Request("http://localhost/api/cv/generate", { method: "POST", body: JSON.stringify({ facts }) }));
     expect(result.status).toBe(200);
+    expect((await result.json()).priceCents).toBe(350);
+    expect(rows.cv_versions[0].priceCents).toBe(350);
     const text = (await readPdf(rows.cv_versions[0].pdf, "attachment")).join(" ");
     expect(text).toMatch(/industrial attachment in Records management.*Education.*Example College.*expected 2027.*Document classification.*Archive index.*Created a subject index/i);
     for (const value of ["2027-01-04", "Six months", "Introductory cataloguing", "Spreadsheets", "Organised class files", "Helped at a library"]) expect(text).toContain(value);

@@ -3,7 +3,7 @@ import clientPromise from "@/lib/mongodb";
 import { buildCvPdf } from "@/lib/cvPdf";
 import { cleanCandidateFacts, generatedWording, normalizeCandidatePhone, writeCandidateCv } from "@/lib/cvWriting";
 
-import { cvPriceCents } from "@/lib/cvPayments";
+import { getCvPriceCents } from "@/lib/cvPricing";
 
 export const runtime = "nodejs";
 
@@ -11,7 +11,6 @@ export async function POST(request) {
   let jobId = "";
   try {
     const body = await request.json();
-    const priceCents = cvPriceCents();
     const facts = cleanCandidateFacts(body?.facts);
     if (!facts.candidate.fullName || !facts.candidate.phone || !facts.goal.targetRole) {
       return Response.json({ error: "Full name, phone number, and target job are required." }, { status: 400 });
@@ -21,6 +20,7 @@ export async function POST(request) {
     }
     const client = await clientPromise;
     const db = client.db();
+    const priceCents = await getCvPriceCents(db);
     const idempotencyKey = String(body?.requestId || crypto.randomUUID()).slice(0, 100);
     const jobs = db.collection("cv_generation_jobs");
     await jobs.createIndex({ createdAt: 1 }, { expireAfterSeconds: 60 * 60 * 24 * 30 }).catch(() => {});
