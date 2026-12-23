@@ -1,6 +1,6 @@
 import crypto from "crypto";
-import Message from "@/lib/Message";
-import { dbConnect, Listing, OtpChallenge, Purchase, User } from "@/lib/db";
+import { hasWhatsAppHistory } from "@/lib/whatsappAccountHistory";
+import { dbConnect, OtpChallenge, User } from "@/lib/db";
 import { hashPassword, normalizePhoneNumber, normalizePhoneNumberCandidates } from "@/lib/auth";
 
 export const runtime = "nodejs";
@@ -8,10 +8,6 @@ export const runtime = "nodejs";
 const MAX_VERIFY_ATTEMPTS = 6;
 const MIN_PASSWORD_LENGTH = 8;
 const MAX_PASSWORD_LENGTH = 128;
-
-function digitsOnly(value) {
-  return String(value || "").replace(/[^\d]/g, "");
-}
 
 function scryptAsync(password, salt) {
   return new Promise((resolve, reject) => {
@@ -28,25 +24,6 @@ async function verifyCode(code, stored) {
   const storedHash = Buffer.from(stored.codeHash, "base64");
   if (storedHash.length !== derivedKey.length) return false;
   return crypto.timingSafeEqual(storedHash, derivedKey);
-}
-
-function toDigitsCandidates(candidates = []) {
-  return Array.from(
-    new Set(
-      candidates
-        .map((value) => digitsOnly(value))
-        .filter(Boolean),
-    ),
-  );
-}
-
-async function hasWhatsappHistory(phoneCandidates, digitsCandidates) {
-  const [messageExists, listingExists, purchaseExists] = await Promise.all([
-    digitsCandidates.length ? Message.exists({ phone: { $in: digitsCandidates } }) : null,
-    Listing.exists({ listerPhoneNumber: { $in: phoneCandidates } }),
-    Purchase.exists({ phone: { $in: [...phoneCandidates, ...digitsCandidates] } }),
-  ]);
-  return Boolean(messageExists || listingExists || purchaseExists);
 }
 
 export async function POST(request) {
@@ -100,7 +77,6 @@ export async function POST(request) {
   }
 
   const phoneCandidates = normalizePhoneNumberCandidates(phoneNumber);
-  const digitsCandidates = toDigitsCandidates(phoneCandidates);
   let user = await User.findOne({ _id: { $in: phoneCandidates } });
 
   if (purpose === "signup") {
@@ -117,7 +93,7 @@ export async function POST(request) {
       whatsappVerifiedAt: new Date(),
     });
   } else if (purpose === "first_web_login") {
-    const historyExists = await hasWhatsappHistory(phoneCandidates, digitsCandidates);
+    const historyExists = await hasWhatsAppHistory(phoneCandidates);
     if (!user && !historyExists) {
       return Response.json({ error: "No previous WhatsApp activity found for this number" }, { status: 404 });
     }

@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 const WHATSAPP_URL =
   "https://wa.me/263771150713?text=START";
 
@@ -15,14 +17,15 @@ const steps = [
   {
     number: "03",
     title: "Get your finished CV",
-    description: "Get a test PDF straight back in WhatsApp. CV generation is free during testing.",
+    description: "Get your finished PDF in WhatsApp. If payment is required, you’ll see the price before checkout.",
   },
 ];
 
 const faqs = [
+  ["Can I delete my WhatsApp data?", "CribMatch keeps WhatsApp CV details and conversation history for up to 30 days. Send DELETE in WhatsApp to clear them sooner."],
   ["What do I need to get started?", "Just WhatsApp and the details you want on your CV. Tap the button and fill in the form inside WhatsApp."],
-  ["How much does it cost?", "CribMatch is in testing. Creating and receiving a test CV PDF is free for now."],
-  ["Can I make changes?", "Yes. Open the form again with START and submit an updated version while CribMatch is in testing."],
+  ["How much does it cost?", "You’ll see any charge before you pay."],
+  ["Can I make changes?", "Yes. Send START in WhatsApp to open the form again and submit an updated version."],
 ];
 
 export default function Home() {
@@ -49,7 +52,7 @@ export default function Home() {
                 <WhatsAppIcon /> Create my CV on WhatsApp <span aria-hidden="true">↗</span>
               </a>
               <a href="/cv/build" className="inline-flex items-center justify-center rounded-full border border-white/20 px-7 py-4 text-sm font-bold text-white transition hover:border-emerald-200 hover:text-emerald-200">Build on this website</a>
-              <span className="px-2 text-sm text-[#a8b6ad]">Free CV generation while we test</span>
+              <Link href="/cv/preview" className="self-center px-2 py-2 text-sm font-medium text-emerald-200 hover:underline">View a sample CV</Link>
             </div>
             <div className="flex flex-wrap gap-x-7 gap-y-3 border-t border-white/10 pt-6 text-xs text-[#a8b6ad]">
               <span className="inline-flex items-center gap-2"><CheckIcon /> One WhatsApp form</span>
@@ -81,7 +84,6 @@ export default function Home() {
                 </div>
               </div>
             </div>
-            <div className="absolute -bottom-5 -left-4 rounded-2xl border border-white/10 bg-[#10221b] px-4 py-3 shadow-xl sm:-left-9"><p className="text-[10px] uppercase tracking-[.18em] text-[#95aa9e]">Testing</p><p className="mt-1 text-lg font-semibold">Free <span className="text-xs font-normal text-[#a8b6ad]">for now</span></p></div>
           </div>
         </section>
 

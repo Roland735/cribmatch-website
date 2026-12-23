@@ -1,39 +1,6 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://github.com/vercel/next.js/tree/canary/packages/create-next-app).
+# CribMatch CV Builder
 
-## Getting Started
-
-First, run the development server:
-
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
-
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
-
-You can start editing the page by modifying `app/page.js`. The page auto-updates as you edit the file.
-
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Run `npm run dev` and open [localhost:3000](http://localhost:3000). Run `npm test` for the test suite and `npm run build` for a production build.
 
 ## CribMatch CV on WhatsApp
 
@@ -53,11 +20,17 @@ The homepage offers both **Build on WhatsApp** and **Build on this website**. Th
 
 Gemini wording help is optional and requires the candidate's explicit checkbox consent in the website form. Only professional wording inputs are sent to Gemini; contact information is excluded. The template writer remains available when the candidate opts out or Gemini is unavailable.
 
+### WhatsApp conversation analytics
+
+Open `/admin` as an admin to review WhatsApp transcripts, the CV funnel and confirmed paid conversion. The selected date range groups contacts by their first retained inbound message. One phone number counts once in the range. Paid conversion is the percentage of those contacts with a verified, unreversed Paynow order linked to a captured WhatsApp CV submission. PDF completion includes free CVs and paid CVs sent on WhatsApp. A conversation is stalled after 24 hours without observed activity when no qualifying PDF was sent.
+
+Capture starts when this version receives signed WhatsApp webhooks. It keeps inbound chat text, bot replies, button labels, form submission markers and attachment descriptions for 30 days. CV form answers remain in the existing submissions view. WhatsApp does not expose progress inside the form to this app. Checkout keys are hidden in transcripts, and attachments are described without copying the files. Send `DELETE` to erase a conversation sooner.
+
 ### Preview, Paynow and CV dashboard
 
 Open `/cv/preview` to see a fictional, fully filled teacher application and its PDF without WhatsApp, an account or a charge. The preview calls the same renderer used by WhatsApp. Signed-in admins can open `/admin/cvs` to review saved answers, PDFs, payment status and gross verified CV receipts. CV answers and files expire after 30 days; the payment ledger remains available for reconciliation and stores no candidate contact details.
 
-Set the USD price in Admin → CV payments and submissions. It applies to new web and WhatsApp CVs immediately, while existing orders keep their original price. Use zero for free CVs. The callback uses a public HTTPS `APP_BASE_URL` or `NEXTAUTH_URL` when available, then Vercel’s `VERCEL_PROJECT_PRODUCTION_URL`. The admin dashboard shows the resolved URL and whether the deployment can see the merchant credentials. Set `CV_PAYNOW_INTEGRATION_ID` and `CV_PAYNOW_INTEGRATION_KEY` for a USD Paynow merchant integration, or use the existing `PAYNOW_INTEGRATION_ID` and `PAYNOW_INTEGRATION_KEY` environment variables. CV checkout does not use the listing payment test bypass. Use a Paynow test integration when validating it.
+Set the USD price in Admin → CV payments and submissions. It applies to new web and WhatsApp CVs immediately, while existing orders keep their original price. Use zero for free CVs. The callback uses a public HTTPS `APP_BASE_URL` or `NEXTAUTH_URL` when available, then Vercel’s `VERCEL_PROJECT_PRODUCTION_URL`. The admin dashboard shows the resolved URL and whether the deployment can see the merchant credentials. Set `CV_PAYNOW_INTEGRATION_ID` and `CV_PAYNOW_INTEGRATION_KEY` for a USD Paynow merchant integration, or use the existing `PAYNOW_INTEGRATION_ID` and `PAYNOW_INTEGRATION_KEY` environment variables. Use a Paynow test integration when validating it.
 
 Paynow posts signed updates to `/api/cv/payment/callback`. The checkout also has a check-payment action for pending transactions. Only a provider-confirmed payment unlocks a paid CV. WhatsApp saves the answers first and offers EcoCash Express Checkout in the conversation. The customer enters their PIN only on the separate EcoCash prompt. Paynow must have EcoCash enabled on the merchant integration. After signed confirmation, the app generates and sends the CV as a document. The Check payment button can recover a delayed notification, and Other payment option opens the hosted checkout. The customer can download the paid PDF from that page if WhatsApp delivery is unavailable.
 

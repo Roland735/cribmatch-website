@@ -1,8 +1,6 @@
-import Link from "next/link";
 import { getServerSession } from "next-auth";
 import { redirect } from "next/navigation";
 import { authOptions } from "@/lib/auth";
-import SignOutButton from "../SignOutButton";
 
 export default async function UserLayout({ children }) {
   const session = await getServerSession(authOptions);
@@ -12,9 +10,6 @@ export default async function UserLayout({ children }) {
   if (role !== "user" && role !== "agent" && role !== "admin") {
     redirect("/login");
   }
-
-  const phoneNumber =
-    typeof session?.user?.phoneNumber === "string" ? session.user.phoneNumber : "";
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-50">

@@ -8,7 +8,6 @@ export default async function DashboardRouterPage() {
 
   const role = session?.user?.role;
   if (role === "admin") redirect("/admin");
-  if (role === "agent") redirect("/agent");
   redirect("/user");
 }
 

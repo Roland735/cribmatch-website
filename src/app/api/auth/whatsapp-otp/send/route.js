@@ -1,6 +1,6 @@
 import crypto from "crypto";
-import Message from "@/lib/Message";
-import { dbConnect, Listing, OtpChallenge, Purchase, User } from "@/lib/db";
+import { hasWhatsAppHistory } from "@/lib/whatsappAccountHistory";
+import { dbConnect, OtpChallenge, User } from "@/lib/db";
 import { normalizePhoneNumber, normalizePhoneNumberCandidates } from "@/lib/auth";
 
 export const runtime = "nodejs";
@@ -31,25 +31,6 @@ async function hashOtp(code) {
   const salt = crypto.randomBytes(16).toString("base64");
   const key = await scryptAsync(code, salt);
   return { salt, hash: key.toString("base64") };
-}
-
-function toDigitsCandidates(candidates = []) {
-  return Array.from(
-    new Set(
-      candidates
-        .map((value) => digitsOnly(value))
-        .filter(Boolean),
-    ),
-  );
-}
-
-async function hasWhatsappHistory(phoneCandidates, digitsCandidates) {
-  const [messageExists, listingExists, purchaseExists] = await Promise.all([
-    digitsCandidates.length ? Message.exists({ phone: { $in: digitsCandidates } }) : null,
-    Listing.exists({ listerPhoneNumber: { $in: phoneCandidates } }),
-    Purchase.exists({ phone: { $in: [...phoneCandidates, ...digitsCandidates] } }),
-  ]);
-  return Boolean(messageExists || listingExists || purchaseExists);
 }
 
 // Builds all payload variants to try for a given template name + language.
@@ -198,7 +179,6 @@ export async function POST(request) {
   await dbConnect();
 
   const phoneCandidates = normalizePhoneNumberCandidates(phoneNumber);
-  const digitsCandidates = toDigitsCandidates(phoneCandidates);
   const existingUser = await User.findOne({ _id: { $in: phoneCandidates } }).lean();
 
   if (purpose === "signup" && existingUser) {
@@ -208,7 +188,7 @@ export async function POST(request) {
     return Response.json({ error: "No account found for this phone number" }, { status: 404 });
   }
   if (purpose === "first_web_login") {
-    const historyExists = await hasWhatsappHistory(phoneCandidates, digitsCandidates);
+    const historyExists = await hasWhatsAppHistory(phoneCandidates);
     if (!existingUser && !historyExists) {
       return Response.json(
         { error: "No previous WhatsApp activity found for this number" },

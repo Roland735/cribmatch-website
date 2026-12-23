@@ -4,19 +4,13 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useSession, signOut } from "next-auth/react";
 
-const WHATSAPP_URL =
-  "https://wa.me/263771150713?text=Hi%20CribMatch%2C%20I%27d%20like%20to%20create%20my%20CV%20for%20%241.";
-
-function shouldHideChrome(pathname, session) {
-  const isAdminRoute = pathname === "/admin" || pathname?.startsWith("/admin/");
-  return Boolean(isAdminRoute && session?.user?.role === "admin");
-}
+const WHATSAPP_URL = "https://wa.me/263771150713?text=START";
 
 export default function SiteChrome({ children }) {
   const pathname = usePathname();
   const { data: session } = useSession();
 
-  if (shouldHideChrome(pathname, session)) return children;
+  if (pathname === "/admin" || pathname?.startsWith("/admin/")) return children;
 
   return (
     <>
@@ -30,17 +24,11 @@ export default function SiteChrome({ children }) {
           <div className="hidden items-center gap-8 text-sm text-[#b7c4bc] md:flex">
             <Link href="/#how-it-works" className="transition hover:text-white">How it works</Link>
             <Link href="/#faq" className="transition hover:text-white">FAQs</Link>
-            {session && <Link href="/dashboard" className="transition hover:text-white">My account</Link>}
+            <Link href="/cv/build" className="transition hover:text-white">Build online</Link>
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3">
-            {session ? (
-              <button onClick={() => signOut({ callbackUrl: "/" })} className="hidden rounded-full border border-white/15 px-4 py-2 text-sm font-semibold text-[#d8e1da] transition hover:bg-white/5 sm:inline-flex">
-                Sign out
-              </button>
-            ) : (
-              <Link href="/login" className="hidden rounded-full border border-white/15 px-4 py-2 text-sm font-semibold text-[#d8e1da] transition hover:bg-white/5 sm:inline-flex">Sign in</Link>
-            )}
+            <Link href={session ? "/dashboard" : "/login"} className="whitespace-nowrap rounded-full px-2 py-2 text-xs font-semibold text-[#d8e1da] transition hover:bg-white/5 sm:px-4 sm:text-sm">{session ? "Account" : "Sign in"}</Link>
             <a href={WHATSAPP_URL} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 rounded-full bg-emerald-300 px-4 py-2.5 text-xs font-bold text-[#06211a] transition hover:bg-emerald-200 sm:px-5 sm:text-sm">
               <WhatsAppIcon /> <span className="hidden sm:inline">Create my CV</span><span className="sm:hidden">Start</span>
             </a>
@@ -58,7 +46,10 @@ export default function SiteChrome({ children }) {
           </div>
           <div className="space-y-3 sm:text-right">
             <a href={WHATSAPP_URL} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 text-sm font-semibold text-emerald-200 transition hover:text-emerald-100"><WhatsAppIcon /> +263 77 115 0713</a>
-            <p className="text-xs text-[#718078]">One CV · $1 · Delivered as a PDF on WhatsApp</p>
+            <div className="flex flex-wrap gap-4 text-sm text-[#b7c4bc] sm:justify-end">
+              <Link href="/contact" className="hover:text-white">Support</Link>
+              {session && <button type="button" onClick={() => signOut({ callbackUrl: "/" })} className="hover:text-white">Sign out</button>}
+            </div>
           </div>
           <div className="flex flex-col gap-2 border-t border-white/[0.08] pt-5 text-xs text-[#718078] sm:col-span-2 sm:flex-row sm:items-center sm:justify-between">
             <p>© {new Date().getFullYear()} CribMatch. All rights reserved.</p>

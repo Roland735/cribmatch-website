@@ -4,7 +4,7 @@ import { dbConnect, User } from "@/lib/db";
 
 export const runtime = "nodejs";
 
-export async function GET(request) {
+export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });

@@ -9,7 +9,7 @@ export const metadata = {
     template: "%s | CribMatch CV",
   },
   description:
-    "Create a professional CV through WhatsApp with CribMatch. Get guided help turning your experience into a clean, job-ready PDF for $1.",
+    "Create a professional CV through WhatsApp with CribMatch. Get guided help turning your experience into a clean, job-ready PDF.",
   keywords: ["CV builder", "resume builder", "Zimbabwe", "Harare", "WhatsApp CV", "professional CV", "CribMatch"],
   authors: [{ name: "CribMatch" }],
   creator: "CribMatch",
@@ -19,13 +19,13 @@ export const metadata = {
     url: "https://cribmatch.co.zw",
     siteName: "CribMatch Zimbabwe",
     title: "CribMatch — CV Builder on WhatsApp",
-    description: "Build a professional CV in a simple WhatsApp chat. Get a polished PDF for $1.",
+    description: "Build a professional CV in a simple WhatsApp chat. Get a polished PDF.",
     images: [{ url: "/cribmatch-social.svg", width: 1200, height: 630, alt: "CribMatch CV Builder on WhatsApp" }],
   },
   twitter: {
     card: "summary_large_image",
     title: "CribMatch — CV Builder on WhatsApp",
-    description: "Build a professional CV in a simple WhatsApp chat. Get a polished PDF for $1.",
+    description: "Build a professional CV in a simple WhatsApp chat. Get a polished PDF.",
     images: ["/cribmatch-social.svg"],
   },
   icons: {

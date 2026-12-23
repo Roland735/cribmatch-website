@@ -1,105 +1,41 @@
 import Link from "next/link";
-import { getServerSession } from "next-auth";
-import { redirect } from "next/navigation";
-import { authOptions } from "@/lib/auth";
 import SignOutButton from "../SignOutButton";
+import AdminNav from "./AdminNav";
+import { requireAdmin } from "./adminSession";
 
 export default async function AdminLayout({ children }) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) redirect("/login");
-  if (session?.user?.role !== "admin") redirect("/dashboard");
-
-  const phoneNumber =
-    typeof session?.user?.phoneNumber === "string" ? session.user.phoneNumber : "";
+  const user = await requireAdmin();
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-50">
-      <div className="grid min-h-screen grid-cols-1 lg:grid-cols-[18rem_1fr]">
-        <aside className="hidden border-r border-white/10 bg-slate-950/60 lg:block">
-          <div className="flex h-16 items-center justify-between border-b border-white/10 px-5">
-            <Link href="/admin" className="flex items-center gap-2">
-              <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-violet-400/10 ring-1 ring-violet-400/40">
-                <span className="text-sm font-semibold text-violet-200">CM</span>
-              </div>
-              <div className="leading-tight">
-                <p className="text-sm font-semibold text-white">Console</p>
-                <p className="text-xs text-slate-400">Admin</p>
-              </div>
-            </Link>
-          </div>
-
-          <nav className="p-4 text-sm">
-            <div className="grid gap-1 text-slate-200">
-              <Link
-                href="/admin"
-                className="rounded-xl px-3 py-2 font-semibold transition hover:bg-white/5 hover:text-white"
-              >
-                Listings
-              </Link>
-              <Link href="/admin/cvs" className="rounded-xl px-3 py-2 transition hover:bg-white/5 hover:text-white">CV payments and submissions</Link>
-              <Link
-                href="/admin/locations"
-                className="rounded-xl px-3 py-2 transition hover:bg-white/5 hover:text-white"
-              >
-                Locations
-              </Link>
-              <Link
-                href="/agent"
-                className="rounded-xl px-3 py-2 transition hover:bg-white/5 hover:text-white"
-              >
-                Agent dashboard
-              </Link>
-              <Link
-                href="/user"
-                className="rounded-xl px-3 py-2 transition hover:bg-white/5 hover:text-white"
-              >
-                User home
-              </Link>
-              <Link
-                href="/listings?all=1"
-                className="rounded-xl px-3 py-2 transition hover:bg-white/5 hover:text-white"
-              >
-                View site listings
-              </Link>
-            </div>
-
-            <div className="mt-6 border-t border-white/10 pt-4">
-              <SignOutButton
-                className="block rounded-xl px-3 py-2 text-slate-200 transition hover:bg-white/5 hover:text-white"
-              />
-            </div>
-          </nav>
-        </aside>
-
-        <div className="flex min-w-0 flex-col">
-          <header className="sticky top-0 z-40 border-b border-white/10 bg-slate-950/70 backdrop-blur">
-            <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6 lg:max-w-7xl lg:px-8">
-              <div>
-                <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
-                  Admin Console
-                </p>
-                <p className="text-sm font-semibold text-white">
-                  Manage listings & moderation
-                </p>
-              </div>
-              <div className="flex items-center gap-3">
-                <div className="hidden text-right sm:block">
-                  <p className="text-xs text-slate-400">Signed in as</p>
-                  <p className="text-sm font-semibold text-white">
-                    {session.user.name || phoneNumber || "Admin"}
-                  </p>
-                </div>
-                <span className="inline-flex items-center rounded-full bg-violet-400/15 px-3 py-1 text-xs font-semibold text-violet-100 ring-1 ring-inset ring-violet-400/30">
-                  Admin
-                </span>
-              </div>
-            </div>
-          </header>
-
-          <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 lg:max-w-7xl lg:px-8">
-            {children}
-          </main>
+    <div className="min-h-screen bg-[#0b1118] text-slate-50 lg:grid lg:grid-cols-[14rem_minmax(0,1fr)]">
+      <aside className="border-b border-white/10 bg-[#0e171e] px-4 lg:sticky lg:top-0 lg:flex lg:h-screen lg:flex-col lg:border-r lg:border-b-0">
+        <div className="flex items-center justify-between gap-3 py-4 lg:mb-6 lg:px-1 lg:py-6">
+          <Link href="/admin" className="flex items-center gap-3">
+            <span className="grid size-9 place-items-center rounded-lg bg-emerald-300 text-xs font-extrabold text-emerald-950">CM</span>
+            <span className="leading-tight">
+              <span className="block text-sm font-bold">CribMatch</span>
+              <span className="text-xs text-slate-400">Admin console</span>
+            </span>
+          </Link>
+          <SignOutButton className="rounded-lg px-2 py-2 text-sm text-slate-300 hover:bg-white/5 lg:hidden" />
         </div>
+        <div className="pb-3 lg:pb-0"><AdminNav /></div>
+        <div className="mt-auto hidden space-y-2 border-t border-white/10 py-4 lg:block">
+          <Link href="/" className="block rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-white/5">View website <span aria-hidden="true">↗</span></Link>
+          <SignOutButton className="w-full rounded-lg px-3 py-2 text-left text-sm text-slate-300 hover:bg-white/5" />
+        </div>
+      </aside>
+      <div className="min-w-0">
+        <header className="hidden border-b border-white/10 bg-[#0e171e] lg:block">
+          <div className="mx-auto flex h-16 max-w-[90rem] items-center justify-between px-8">
+            <Link href="/admin" className="text-sm font-medium text-slate-400 hover:text-white">CribMatch Admin</Link>
+            <div className="flex items-center gap-3">
+              <span className="grid size-8 place-items-center rounded-full bg-white/10 text-xs font-bold text-emerald-200" aria-hidden="true">{(user.name?.trim()[0] || "A").toUpperCase()}</span>
+              <span className="text-sm font-medium text-slate-200">{user.name || user.phoneNumber || "Admin"}</span>
+            </div>
+          </div>
+        </header>
+        <main className="mx-auto w-full max-w-[90rem] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">{children}</main>
       </div>
     </div>
   );

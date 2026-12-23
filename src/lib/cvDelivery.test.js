@@ -159,7 +159,7 @@ describe("WhatsApp CV delivery", () => {
       }
       expect(url).toMatch(/\/messages$/);
       messages.push(JSON.parse(init.body));
-      return Response.json({});
+      return Response.json({ messages: [{ id: "test-out-" + messages.length }] });
     }));
     const answers = { fullName: "Fictional Teacher", targetRole: "Teacher", email: "teacher@example.invalid", profile: "Teaches Form Three Mathematics and prepares weekly practice exercises." };
     await handleResumeWhatsAppWebhook(webhook({ id: "priced", interactive: { nfm_reply: { response_json: JSON.stringify(answers) } } }));
@@ -178,6 +178,13 @@ describe("WhatsApp CV delivery", () => {
     await handleResumeWhatsAppWebhook(webhook({ id: "web-checkout", text: { body: "CV_WEB_" + version._id } }));
     expect(messages.find((message) => message.text?.body?.includes("/cv/checkout/"))?.text.body)
       .toContain("/cv/checkout/" + version._id + "?key=" + encodeURIComponent(version.accessKey));
+    const history = rows.cv_whatsapp_received_messages;
+    expect(history.find(({ _id }) => _id === "priced")).toMatchObject({
+      direction: "inbound", text: "Submitted the CV form", versionId: version._id, priceCents: 250,
+    });
+    expect(history.find(({ text }) => text?.includes("/cv/checkout/"))?.text).toContain("?key=[hidden]");
+    expect(JSON.stringify(history)).not.toContain(version.accessKey);
+    expect(JSON.stringify(history)).not.toContain(answers.email);
     expect(messages.at(-1).interactive.action.buttons.map(({ reply }) => reply)).toEqual([
       { id: "CV_CHECK_" + version._id, title: "Check payment" },
     ]);
@@ -299,7 +306,7 @@ describe("WhatsApp CV delivery", () => {
     }));
     expect(await handleResumeWhatsAppWebhook(webhook({ id: "start", text: { body: "START" } }))).toEqual({ processed: 1 });
     expect(messages[0].interactive.action.parameters.flow_action_payload.screen).toBe("CONTACT");
-    expect(messages[0].interactive.body.text).toBe("Fill in the form and submit it. We'll create your test CV PDF and send it here.");
+    expect(messages[0].interactive.body.text).toBe("Complete the form to create your CV. You’ll see any charge before checkout.");
     const submitted = name === "legacy" ? answers : completeForm(answers);
     expect(await handleResumeWhatsAppWebhook(webhook({ id: "complete", interactive: { nfm_reply: { response_json: JSON.stringify(submitted) } } }))).toEqual({ processed: 1 });
     expect(messages.find((msg) => msg.type === "document")).toMatchObject({ to: "263770000000", document: { id: "cv_media" } });
