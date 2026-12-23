@@ -472,6 +472,21 @@ function paymentButtons(id) {
   ];
 }
 
+function ecoCashDetailsButtons(id) {
+  return [
+    { id: `CV_WEB_${id}`, title: "Pay online" },
+    { id: `CV_CANCEL_${id}`, title: "Cancel" },
+    { id: "START", title: "New CV" },
+  ];
+}
+
+function localEcoCashNumber(value) {
+  const digits = String(value || "").replace(/\D/g, "");
+  if (/^07\d{8}$/.test(digits)) return digits;
+  if (/^2637\d{8}$/.test(digits)) return "0" + digits.slice(3);
+  return null;
+}
+
 async function deliverCv(db, { data, structuredFacts, from, inboundMessageId }) {
   const now = new Date();
   const filename = `${data.fullName.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "CribMatch-CV"}.pdf`;
@@ -594,17 +609,22 @@ async function handleCvPayment(db, from, id, action, supplied) {
     if (!supplied) {
       const record = await db.collection("cv_candidate_facts").findOne({ _id: version.candidateRecordId });
       const email = record?.facts?.candidate?.email || record?.facts?.email;
-      const phone = from.replace(/^263/, "0");
-      if (/^07\d{8}$/.test(phone) && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email || "")) supplied = { phone, email };
-      else {
-        await db.collection("cv_whatsapp_sessions").updateOne({ _id: from }, {
-          $set: { paymentCvId: id, expiresAt: new Date(Date.now() + 30 * 60000) },
-          $unset: { data: "", structuredFacts: "" },
-        }, { upsert: true });
+      const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email || "") ? email : "";
+      await db.collection("cv_whatsapp_sessions").updateOne({ _id: from }, {
+        $set: {
+          paymentCvId: id, paymentStep: validEmail ? "phone" : "email",
+          ...(validEmail ? { paymentEmail: validEmail } : {}),
+          expiresAt: new Date(Date.now() + 30 * 60000),
+        },
+        $unset: { data: "", structuredFacts: "", ...(!validEmail ? { paymentEmail: "" } : {}) },
+      }, { upsert: true });
+      if (validEmail) {
+        await sendActionButtons(from, "Send the EcoCash number to use. Example: 0770000000.", ecoCashDetailsButtons(id));
+      } else {
         await sendText(from, "Email is optional on your CV. Paynow needs one only for an EcoCash payment prompt.");
-        await sendText(from, "To use EcoCash, send your number and email together. Example: 0770000000 name@example.com. Or tap Pay online.");
-        return;
+        await sendActionButtons(from, "First, send your email address.", ecoCashDetailsButtons(id));
       }
+        return;
     }
     order = await startCvPayment(db, version, supplied);
     await db.collection("cv_whatsapp_sessions").deleteOne({ _id: from, paymentCvId: id });
@@ -623,9 +643,18 @@ async function handleCvPayment(db, from, id, action, supplied) {
 
 async function handleIncomingMessage(db, { id: inboundMessageId, from, text, flowReply }) {
   const normalized = commandText(text);
-  const button = /^cv_(pay|check|web)_([0-9a-f-]{36})$/.exec(normalized);
+  const button = /^cv_(pay|check|web|cancel)_([0-9a-f-]{36})$/.exec(normalized);
   const pay = /^pay\s+([0-9a-f-]{36})\s+(\+?2637\d{8}|07\d{8})\s+([^\s@]+@[^\s@]+\.[^\s@]+)$/i.exec(text);
   if (button || pay) {
+    if (button?.[1] === "cancel") {
+      await db.collection("cv_whatsapp_sessions").deleteOne({ _id: from, paymentCvId: button[2] });
+      await sendActionButtons(from, "EcoCash setup cancelled. Your CV is still saved.", [
+        { id: `CV_WEB_${button[2]}`, title: "Pay online" },
+        { id: `CV_PAY_${button[2]}`, title: "Use EcoCash" },
+        { id: "START", title: "New CV" },
+      ]);
+      return;
+    }
     return button ? handleCvPayment(db, from, button[2], button[1])
       : handleCvPayment(db, from, pay[1].toLowerCase(), "pay", { phone: pay[2].replace(/^\+?263/, "0"), email: pay[3] });
   }
@@ -689,11 +718,30 @@ async function handleIncomingMessage(db, { id: inboundMessageId, from, text, flo
   const draft = await sessions.findOne({ _id: from, expiresAt: { $gt: new Date() } });
   if (draft?.paymentCvId && text) {
     const details = /^(\+?2637\d{8}|07\d{8})\s+([^\s@]+@[^\s@]+\.[^\s@]+)$/i.exec(text);
-    if (!details) {
-      await sendText(from, "Please send your EcoCash number and email on one line, for example: 0770000000 name@example.com.");
+    if (details) {
+      await handleCvPayment(db, from, draft.paymentCvId, "pay", {
+        phone: localEcoCashNumber(details[1]), email: details[2],
+      });
       return;
     }
-    await handleCvPayment(db, from, draft.paymentCvId, "pay", { phone: details[1].replace(/^\+?263/, "0"), email: details[2] });
+    if (draft.paymentStep !== "phone") {
+      const email = String(text).trim();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        await sendActionButtons(from, "Enter a valid email address.", ecoCashDetailsButtons(draft.paymentCvId));
+        return;
+      }
+      await sessions.updateOne({ _id: from }, {
+        $set: { ...draft, paymentStep: "phone", paymentEmail: email, expiresAt: new Date(Date.now() + 30 * 60000) },
+      }, { upsert: true });
+      await sendActionButtons(from, "Now send the EcoCash number to use. Example: 0770000000.", ecoCashDetailsButtons(draft.paymentCvId));
+      return;
+    }
+    const phone = localEcoCashNumber(text);
+    if (!phone) {
+      await sendActionButtons(from, "That number doesn't look right. Send a Zimbabwe mobile number, for example: 0770000000.", ecoCashDetailsButtons(draft.paymentCvId));
+      return;
+    }
+    await handleCvPayment(db, from, draft.paymentCvId, "pay", { phone, email: draft.paymentEmail });
     return;
   }
   if (draft && text) {

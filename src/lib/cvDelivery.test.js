@@ -183,6 +183,12 @@ describe("WhatsApp CV delivery", () => {
     ]);
     expect(rows.cv_payment_orders).toBeUndefined();
     await handleResumeWhatsAppWebhook(webhook({ id: "pay", text: { body: "CV_PAY_" + version._id } }));
+    expect(rows.cv_payment_orders).toBeUndefined();
+    expect(messages.at(-1).interactive.body.text).toContain("Send the EcoCash number");
+    expect(messages.at(-1).interactive.action.buttons.map(({ reply }) => reply.title)).toEqual([
+      "Pay online", "Cancel", "New CV",
+    ]);
+    await handleResumeWhatsAppWebhook(webhook({ id: "ecocash-number", text: { body: "0770000000" } }));
     expect(rows.cv_payment_orders[0]).toMatchObject({ method: "ecocash", status: "pending" });
     expect(messages.at(-1).interactive.action.buttons.map(({ reply }) => reply)).toEqual([
       { id: "CV_CHECK_" + version._id, title: "Check payment" },
@@ -251,11 +257,19 @@ describe("WhatsApp CV delivery", () => {
     expect(messages.some((message) => message.text?.body?.includes("EcoCash needs an email"))).toBe(false);
 
     await handleResumeWhatsAppWebhook(webhook({ id: "no-email-ecocash", text: { body: "CV_PAY_" + version._id } }));
-    const emailMessages = messages.slice(-2).map((message) => message.text.body);
-    expect(emailMessages).toHaveLength(2);
-    expect(emailMessages[0]).toContain("Email is optional on your CV");
-    expect(emailMessages[0]).toContain("only for an EcoCash payment prompt");
-    expect(emailMessages[1]).toContain("send your number and email together");
+    expect(messages.at(-2).text.body).toContain("Email is optional on your CV");
+    expect(messages.at(-2).text.body).toContain("only for an EcoCash payment prompt");
+    expect(messages.at(-1).interactive.body.text).toBe("First, send your email address.");
+    expect(messages.at(-1).interactive.action.buttons.map(({ reply }) => reply.title)).toEqual([
+      "Pay online", "Cancel", "New CV",
+    ]);
+    await handleResumeWhatsAppWebhook(webhook({ id: "email", text: { body: "roland@example.invalid" } }));
+    expect(messages.at(-1).interactive.body.text).toContain("Now send the EcoCash number");
+    await handleResumeWhatsAppWebhook(webhook({ id: "cancel-ecocash", text: { body: "CV_CANCEL_" + version._id } }));
+    expect(messages.at(-1).interactive.body.text).toContain("EcoCash setup cancelled");
+    expect(messages.at(-1).interactive.action.buttons.map(({ reply }) => reply.title)).toEqual([
+      "Pay online", "Use EcoCash", "New CV",
+    ]);
     expect(rows.cv_payment_orders).toBeUndefined();
   });
   it.each([["teacher", {
