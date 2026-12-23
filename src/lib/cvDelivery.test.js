@@ -194,6 +194,9 @@ describe("WhatsApp CV delivery", () => {
     expect(rows.cv_payment_orders[0]).toMatchObject({ status: "paid", whatsappDelivery: "sent" });
     expect(version.pdf.subarray(0, 5).toString()).toBe("%PDF-");
     expect(messages.find((message) => message.type === "document")).toMatchObject({ document: { id: "paid_cv" }, to: "263770000000" });
+    expect(messages.at(-1).interactive.action.buttons.map(({ reply }) => reply.title)).toEqual([
+      "Make another CV", "Delete my data",
+    ]);
     await handleResumeWhatsAppWebhook(webhook({ id: "check-again", text: { body: "CV_CHECK_" + version._id } }));
     expect(uploads).toBe(1);
   });
@@ -248,7 +251,11 @@ describe("WhatsApp CV delivery", () => {
     expect(messages.some((message) => message.text?.body?.includes("EcoCash needs an email"))).toBe(false);
 
     await handleResumeWhatsAppWebhook(webhook({ id: "no-email-ecocash", text: { body: "CV_PAY_" + version._id } }));
-    expect(messages.at(-1).text.body).toContain("EcoCash needs an email");
+    const emailMessages = messages.slice(-2).map((message) => message.text.body);
+    expect(emailMessages).toHaveLength(2);
+    expect(emailMessages[0]).toContain("Email is optional on your CV");
+    expect(emailMessages[0]).toContain("only for an EcoCash payment prompt");
+    expect(emailMessages[1]).toContain("send your number and email together");
     expect(rows.cv_payment_orders).toBeUndefined();
   });
   it.each([["teacher", {
