@@ -333,7 +333,7 @@ async function sendCvFlow(to) {
       type: "interactive",
       interactive: {
         type: "flow",
-        body: { text: "Fill in your details in this WhatsApp form. When you submit it, CribMatch will create your CV as an A4 PDF and send it here." },
+        body: { text: "Fill in the form and submit it. We'll create your test CV PDF and send it here." },
         action: { name: "flow", parameters: { flow_message_version: "3", flow_id: flowId, flow_cta: "Build my CV", flow_action: "navigate", flow_action_payload: { screen: process.env.WHATSAPP_CV_FLOW_ID ? "GOAL" : "CONTACT" } } },
       },
     }),
@@ -453,11 +453,15 @@ function cleanFlowData(flowReply, senderPhone) {
   return data;
 }
 
+function checkPaymentButton(id) {
+  return { id: `CV_CHECK_${id}`, title: "Check payment" };
+}
+
 function paymentButtons(id) {
   return [
-    { id: `CV_WEB_${id}`, title: "Pay with Paynow" },
-    { id: `CV_PAY_${id}`, title: "Pay with EcoCash" },
-    { id: `CV_CHECK_${id}`, title: "Check payment" },
+    { id: `CV_WEB_${id}`, title: "Pay online" },
+    { id: `CV_PAY_${id}`, title: "Use EcoCash" },
+    checkPaymentButton(id),
   ];
 }
 
@@ -483,7 +487,7 @@ async function deliverCv(db, { data, structuredFacts, from, inboundMessageId }) 
     accessKey, priceCents, phoneDigits: from, filename, createdAt: now, expiresAt };
   await db.collection("cv_versions").insertOne(version);
   if (priceCents) {
-    await sendActionButtons(from, `Your CV details are saved. Pay USD ${(priceCents / 100).toFixed(2)} via Paynow before your CV is generated. Choose Pay with Paynow to open the same secure checkout used on our website and select an available payment method, or choose Pay with EcoCash for a prompt here. Your CV will be sent after payment is confirmed.`, paymentButtons(id));
+    await sendActionButtons(from, `Your details are saved. Pay USD ${(priceCents / 100).toFixed(2)} to get your CV. Choose Pay online for payment options, or use EcoCash. Your CV will arrive here after payment.`, paymentButtons(id));
     return;
   }
   const pdf = await generateWhatsAppPdf(db, version, structuredFacts || data);
@@ -554,23 +558,29 @@ async function handleCvPayment(db, from, id, action, supplied) {
     if (cvPaymentIsPaid(order)) {
       const state = await sendPaidCvOnWhatsApp(db, order);
       if (state === "ready") await sendText(from, `Payment confirmed. Your PDF is available here:\n${paymentLink(version)}`);
-      else if (state === "generating") await sendActionButtons(from, "Payment confirmed. Your PDF is being prepared. Check again shortly.", [paymentButtons(id)[1]]);
+      else if (state === "generating") await sendActionButtons(from, "Payment received. Your CV is being prepared. Tap Check payment again shortly.", [checkPaymentButton(id)]);
       return;
     }
     if (order?.status === "confirmation pending") {
-      await sendActionButtons(from, "Paynow has not confirmed whether the EcoCash request was opened. If you see a prompt, check its details before approving. Check payment again shortly.", [paymentButtons(id)[1]]);
+      await sendActionButtons(from, "Payment status is not confirmed yet. If you see an EcoCash prompt, check it before approving. Tap Check payment again shortly.", [checkPaymentButton(id)]);
       return;
     }
     if (order?.status === "pending" && order.method === "ecocash") {
-      await sendActionButtons(from, "Your EcoCash request is still pending. Check the prompt on your phone and approve it in EcoCash, then tap Check payment.", [paymentButtons(id)[1]]);
+      await sendActionButtons(from, "Check your phone for the EcoCash prompt. Approve it, then tap Check payment.", [checkPaymentButton(id)]);
       return;
     }
-    if (action === "web" || order?.checkoutUrl && order.status === "pending") {
-      await sendText(from, `Continue with Paynow here:\n${paymentLink(version)}`);
+    if (action === "web" || order?.checkoutUrl && order.status === "pending" && action !== "check") {
+      await db.collection("cv_whatsapp_sessions").deleteOne({ _id: from, paymentCvId: id });
+      await sendText(from, `Choose how to pay here:\n${paymentLink(version)}`);
+      await sendActionButtons(from, "After paying, tap Check payment.", [checkPaymentButton(id)]);
       return;
     }
     if (action === "check") {
-      await sendActionButtons(from, order?.status === "cancelled" ? "The payment was cancelled. You can try again." : "Paynow has not confirmed a payment for this CV yet.", paymentButtons(id));
+      if (order && !["cancelled", "checkout failed"].includes(order.status)) {
+        await sendActionButtons(from, "I haven't received payment confirmation yet. Wait a moment, then tap Check payment again.", [checkPaymentButton(id)]);
+      } else {
+        await sendActionButtons(from, "No payment was confirmed. Choose a payment option to try again.", paymentButtons(id));
+      }
       return;
     }
     if (!supplied) {
@@ -583,7 +593,7 @@ async function handleCvPayment(db, from, id, action, supplied) {
           $set: { paymentCvId: id, expiresAt: new Date(Date.now() + 30 * 60000) },
           $unset: { data: "", structuredFacts: "" },
         }, { upsert: true });
-        await sendText(from, `To send the USD ${(version.priceCents / 100).toFixed(2)} EcoCash prompt, reply with your EcoCash number and email on one line, for example: 0770000000 name@example.com. Enter your PIN only on the EcoCash prompt.`);
+        await sendText(from, "EcoCash needs an email for its payment request. Reply with your EcoCash number and email, for example: 0770000000 name@example.com. To pay online instead, tap Pay online.");
         return;
       }
     }
@@ -591,10 +601,10 @@ async function handleCvPayment(db, from, id, action, supplied) {
     await db.collection("cv_whatsapp_sessions").deleteOne({ _id: from, paymentCvId: id });
     if (cvPaymentIsPaid(order)) await sendPaidCvOnWhatsApp(db, order);
     else await sendActionButtons(from, ["starting", "confirmation pending"].includes(order?.status)
-      ? "Paynow is opening your payment request. Check again shortly."
-      : "Approve the payment on the EcoCash prompt on your phone. Then tap Check payment. Your CV will be generated after confirmation.", [paymentButtons(id)[1]]);
+      ? "Paynow is opening the EcoCash prompt. Check your phone, then tap Check payment."
+      : "Approve the EcoCash prompt on your phone, then tap Check payment.", [checkPaymentButton(id)]);
   } catch {
-    await sendActionButtons(from, "Paynow could not complete that step. You can retry or use the other payment option.", paymentButtons(id));
+    await sendActionButtons(from, "Payment couldn't start. Choose an option to try again.", paymentButtons(id));
   }
 }
 
@@ -623,27 +633,7 @@ async function handleIncomingMessage(db, { id: inboundMessageId, from, text, flo
       if (structuredFacts.candidate.fullName.length >= 3 && structuredFacts.goal.targetRole && (!structuredFacts.candidate.email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(structuredFacts.candidate.email))) data = candidateFactsToPdfData(structuredFacts);
     } else data = cleanFlowData(flowValues, from);
     if (!data) {
-      await sendText(from, "I couldn't read all the required fields. Send START to reopen the CV form and submit it again.");
-      return;
-    }
-    const narrativeEvidence = [
-      ...(data.jobs || []).flatMap((job) => [...job.duties, job.result]),
-      data.education, data.certifications, data.projects, data.practicalActivity, data.practicalSkills, data.volunteering,
-      structuredFacts?.writingPreferences.profileMode === "manual" || !structuredFacts ? data.profile : "",
-    ].filter(Boolean);
-    const hasEvidence = narrativeEvidence.join(" ").split(/\s+/).filter(Boolean).length >= 5;
-    if (!hasEvidence) {
-      const sessions = db.collection("cv_whatsapp_sessions");
-      await sessions.updateOne({ _id: from }, {
-        $set: { data, structuredFacts, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000) },
-      }, { upsert: true });
-      const example = /driver/i.test(data.targetRole)
-        ? "Tell me what vehicles you have driven, what or whom you transported, and a route or delivery you handled."
-        : /teach/i.test(data.targetRole)
-          ? "Tell me which subject and grade you taught, what you did in class, and one example such as a lesson or activity you prepared."
-          : "Describe where you did the activity, the tasks you handled and how it turned out, if you know. Work, school and community examples all count.";
-      await sendActionButtons(from, "Your CV needs a few details to write a useful paragraph. " + example +
-        " Reply with two or three sentences, or choose Create CV now.", [{ id: "CV_SKIP_DETAILS", title: "Create CV now" }]);
+      await sendText(from, "Some details were missing. Send START to try again.");
       return;
     }
     await deliverCv(db, { data, structuredFacts, from, inboundMessageId });
@@ -679,7 +669,7 @@ async function handleIncomingMessage(db, { id: inboundMessageId, from, text, flo
       phoneDigits: from, channel: "whatsapp", priceCents: { $gt: 0 }, expiresAt: { $gt: new Date() },
     }, { sort: { createdAt: -1 }, projection: { _id: 1 } });
     if (version) { await handleCvPayment(db, from, version._id, "check"); return; }
-    await sendText(from, "I could not find a CV payment for this number. Send START to open the CV form.");
+    await sendText(from, "I couldn't find a payment for this CV. Send START to make a CV.");
     return;
   }
   const sessions = db.collection("cv_whatsapp_sessions");
@@ -687,7 +677,7 @@ async function handleIncomingMessage(db, { id: inboundMessageId, from, text, flo
   if (draft?.paymentCvId && text) {
     const details = /^(\+?2637\d{8}|07\d{8})\s+([^\s@]+@[^\s@]+\.[^\s@]+)$/i.exec(text);
     if (!details) {
-      await sendText(from, "Please reply with your EcoCash number and email on one line, for example: 0770000000 name@example.com.");
+      await sendText(from, "Please send your EcoCash number and email on one line, for example: 0770000000 name@example.com.");
       return;
     }
     await handleCvPayment(db, from, draft.paymentCvId, "pay", { phone: details[1].replace(/^\+?263/, "0"), email: details[2] });
@@ -712,7 +702,7 @@ async function handleIncomingMessage(db, { id: inboundMessageId, from, text, flo
     await sessions.deleteOne({ _id: from, expiresAt: draft.expiresAt });
     return;
   }
-  await sendText(from, "Send START to open the CV form, or send CHECK PAYMENT to check your latest CV payment.");
+  await sendText(from, "Send START to make a CV, or tap Check payment on your payment message.");
 }
 
 export async function handleResumeWhatsAppWebhook(payload) {

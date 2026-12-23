@@ -169,18 +169,24 @@ describe("WhatsApp CV delivery", () => {
     expect(rows.cv_generated_wording).toBeUndefined();
     expect(messages[0].interactive.body.text).toContain("USD 2.50");
     expect(messages[0].interactive.action.buttons.map(({ reply }) => reply.title)).toEqual([
-      "Pay with Paynow", "Pay with EcoCash", "Check payment",
+      "Pay online", "Use EcoCash", "Check payment",
     ]);
-    expect(messages[0].interactive.body.text).toContain("same secure checkout used on our website");
+    expect(messages[0].interactive.body.text.length).toBeLessThan(200);
 
     await handleResumeWhatsAppWebhook(webhook({ id: "foreign", from: "263771111111", text: { body: "CV_PAY_" + version._id } }));
     expect(rows.cv_payment_orders).toBeUndefined();
     await handleResumeWhatsAppWebhook(webhook({ id: "web-checkout", text: { body: "CV_WEB_" + version._id } }));
     expect(messages.find((message) => message.text?.body?.includes("/cv/checkout/"))?.text.body)
       .toContain("/cv/checkout/" + version._id + "?key=" + encodeURIComponent(version.accessKey));
+    expect(messages.at(-1).interactive.action.buttons.map(({ reply }) => reply)).toEqual([
+      { id: "CV_CHECK_" + version._id, title: "Check payment" },
+    ]);
     expect(rows.cv_payment_orders).toBeUndefined();
     await handleResumeWhatsAppWebhook(webhook({ id: "pay", text: { body: "CV_PAY_" + version._id } }));
     expect(rows.cv_payment_orders[0]).toMatchObject({ method: "ecocash", status: "pending" });
+    expect(messages.at(-1).interactive.action.buttons.map(({ reply }) => reply)).toEqual([
+      { id: "CV_CHECK_" + version._id, title: "Check payment" },
+    ]);
     expect(version.pdf).toBeUndefined();
     expect(uploads).toBe(0);
 
@@ -194,7 +200,7 @@ describe("WhatsApp CV delivery", () => {
   it("preserves the original structured Flow asset", () => {
     expect(JSON.parse(readFileSync("cribmatch-full-cv-builder-v2.flow.json", "utf8"))).toEqual(CV_FLOW_V2_JSON);
   });
-  it.each([false, true])("fills a driver CV after asking for details (candidate skipped: %s)", async (skip) => {
+  it("sends a driver CV when the form is submitted without asking for extra text", async () => {
     storage();
     const messages = [];
     let uploaded;
@@ -210,22 +216,40 @@ describe("WhatsApp CV delivery", () => {
       fullName: "Kuda Ndlovu", targetRole: "Driver", targetRoleId: "driver", applicationType: "employment",
     }));
     await handleResumeWhatsAppWebhook(webhook({ id: "driver-form", interactive: { nfm_reply: { response_json } } }));
-    expect(uploaded).toBeUndefined();
-    expect(messages[0].interactive.body.text).toContain("what vehicles you have driven");
-    const body = skip ? "Create CV now" : "I drove a van to deliver groceries in Harare. I also checked the van before my first delivery.";
-    await handleResumeWhatsAppWebhook(webhook({ id: "driver-detail", text: { body } }));
-    const pages = await readPdf(uploaded, skip ? "driver-required-only" : "driver");
+    expect(uploaded).toBeInstanceOf(Buffer);
+    expect(messages.some((message) => message.interactive?.body?.text.includes("needs a few details"))).toBe(false);
+    const pages = await readPdf(uploaded, "driver-form-only");
     expect(pages).toHaveLength(1);
     const text = pages[0];
-    if (skip) {
-      expect(text).toMatch(/About me.*Work settings.*Learning priorities/i);
-      expect(text).not.toMatch(/Practical experience|drove a van/i);
-    } else {
-      expect(text).toMatch(/ABOUT ME.*Drove a van to deliver groceries in Harare\. Checked the van before my first delivery\./i);
-    }
+    expect(text.toLowerCase()).toContain("kuda ndlovu");
     expect(text).toMatch(/Role focus.*Transport and deliveries.*Vehicle care and trip preparation.*Routes and records/i);
     expect(text).not.toMatch(/driving licence|years of experience/i);
     expect(messages.find((msg) => msg.type === "document")).toMatchObject({ document: { id: "driver_cv" } });
+  });
+  it("only asks for email when EcoCash is selected", async () => {
+    vi.stubEnv("APP_BASE_URL", "https://example.invalid");
+    const rows = storage(250);
+    const messages = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url, init) => {
+      messages.push(JSON.parse(init.body));
+      return Response.json({});
+    }));
+    await handleResumeWhatsAppWebhook(webhook({
+      id: "no-email-cv",
+      interactive: { nfm_reply: { response_json: JSON.stringify({
+        fullName: "Fictional Applicant", targetRole: "Office assistant",
+        profile: "I have helped organize classroom books and keep simple records.",
+      }) } },
+    }));
+    const version = rows.cv_versions[0];
+    await handleResumeWhatsAppWebhook(webhook({ id: "no-email-web", text: { body: "CV_WEB_" + version._id } }));
+    expect(messages.find((message) => message.text?.body?.includes("/cv/checkout/"))).toBeDefined();
+    expect(messages.at(-1).interactive.action.buttons[0].reply.title).toBe("Check payment");
+    expect(messages.some((message) => message.text?.body?.includes("EcoCash needs an email"))).toBe(false);
+
+    await handleResumeWhatsAppWebhook(webhook({ id: "no-email-ecocash", text: { body: "CV_PAY_" + version._id } }));
+    expect(messages.at(-1).text.body).toContain("EcoCash needs an email");
+    expect(rows.cv_payment_orders).toBeUndefined();
   });
   it.each([["teacher", {
     ...teacher, targetRoleId: "other",
@@ -256,6 +280,7 @@ describe("WhatsApp CV delivery", () => {
     }));
     expect(await handleResumeWhatsAppWebhook(webhook({ id: "start", text: { body: "START" } }))).toEqual({ processed: 1 });
     expect(messages[0].interactive.action.parameters.flow_action_payload.screen).toBe("CONTACT");
+    expect(messages[0].interactive.body.text).toBe("Fill in the form and submit it. We'll create your test CV PDF and send it here.");
     const submitted = name === "legacy" ? answers : completeForm(answers);
     expect(await handleResumeWhatsAppWebhook(webhook({ id: "complete", interactive: { nfm_reply: { response_json: JSON.stringify(submitted) } } }))).toEqual({ processed: 1 });
     expect(messages.find((msg) => msg.type === "document")).toMatchObject({ to: "263770000000", document: { id: "cv_media" } });
