@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { candidateFactsFromFlowPayload, candidateFactsToPdfData, cleanCandidateFacts, writeCandidateCv } from "@/lib/cvWriting";
-
-vi.mock("@/lib/mongodb", () => ({ default: Promise.resolve({}) }));
-const { buildCvPdf } = await import("@/lib/whatsappResumeBuilder");
+import { buildCvPdf } from "@/lib/cvPdf";
 
 describe("CV facts and wording", () => {
   it("converts the flat WhatsApp Flow response into candidate facts", () => {
@@ -116,10 +115,10 @@ describe("CV facts and wording", () => {
     }
   });
 
-  it("renders selectable, multi-page PDF text without invalid dates", () => {
+  it("renders selectable, multi-page PDF text with accented names and valid dates", async () => {
     const facts = cleanCandidateFacts({
       goal: { targetRoleId: "general_hand", targetRole: "General hand" },
-      candidate: { fullName: "Alex Candidate", phone: "+263771234567" },
+      candidate: { fullName: "Alex Ṋdhlovu", phone: "+263771234567" },
       workExperience: [{ role: "General hand", employer: "Example employer", startDate: "2022", tasks: ["loading_unloading"] }],
       education: [{ title: "O Level", institution: "Example school", startYear: "2018" }],
       practicalTasks: ["manual_assistance"],
@@ -127,11 +126,18 @@ describe("CV facts and wording", () => {
     });
     const pdfData = candidateFactsToPdfData(facts);
     pdfData.jobs[0].duties = Array.from({ length: 100 }, (_, index) => `- Confirmed task ${index + 1} with clear, readable details`);
-    const pdf = buildCvPdf(pdfData).toString("ascii");
-    expect(pdf.startsWith("%PDF-")).toBe(true);
-    expect(pdf).toContain("Alex Candidate");
-    expect(pdf).toContain("2022");
-    expect(pdf).not.toContain("NaN");
-    expect((pdf.match(/\/Type \/Page\b/g) || []).length).toBeGreaterThan(1);
+    const bytes = buildCvPdf(pdfData);
+    expect(bytes.subarray(0, 5).toString()).toBe("%PDF-");
+    const pdf = await getDocument({ data: Uint8Array.from(bytes), useSystemFonts: false }).promise;
+    try {
+      expect(pdf.numPages).toBeGreaterThan(1);
+      const first = await (await pdf.getPage(1)).getTextContent();
+      const text = first.items.map((item) => item.str).join(" ");
+      expect(text).toContain("ALEX ṊDHLOVU");
+      expect(text).toContain("2022");
+      expect(text).not.toContain("NaN");
+    } finally {
+      await pdf.destroy();
+    }
   });
 });

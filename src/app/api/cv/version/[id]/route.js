@@ -1,6 +1,6 @@
 import clientPromise from "@/lib/mongodb";
 import { cvKeyMatches, cvPdfResponse } from "@/lib/cvVersionAccess";
-import { cvPaymentIsPaid } from "@/lib/cvPayments";
+import { cvPaymentUnlocks } from "@/lib/cvPayments";
 
 export const runtime = "nodejs";
 
@@ -11,7 +11,7 @@ export async function GET(request, { params }) {
   const db = client.db();
   const version = await db.collection("cv_versions").findOne({ _id: id });
   if (!version || !cvKeyMatches(version.accessKey, supplied)) return new Response("CV not found", { status: 404 });
-  if (version.priceCents && !cvPaymentIsPaid(await db.collection("cv_payment_orders").findOne({ _id: id }))) {
+  if (version.priceCents && !cvPaymentUnlocks(await db.collection("cv_payment_orders").findOne({ _id: id }))) {
     return new Response("Payment required", { status: 402, headers: { "Cache-Control": "private, no-store" } });
   }
   if (!version.pdf) return new Response("CV is being generated", { status: 409, headers: { "Cache-Control": "private, no-store" } });

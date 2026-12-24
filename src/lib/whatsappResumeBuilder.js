@@ -3,16 +3,18 @@ import clientPromise from "@/lib/mongodb";
 import { candidateFactsFromFlowPayload, candidateFactsToPdfData, editCvActivity, generatedWording, writeCvParagraph, normalizeCandidatePhone, writeCandidateCv } from "@/lib/cvWriting";
 
 import { buildCvPdf } from "@/lib/cvPdf";
+import { CV_FLOW_V3_JSON } from "@/lib/cvWhatsAppFlowV3";
 import { getCvPriceCents } from "@/lib/cvPricing";
 import { cvPdfBytes } from "@/lib/cvVersionAccess";
-import { cvBaseUrl, cvCheckoutPath, cvPaymentIsPaid, refreshCvPayment, startCvPayment } from "@/lib/cvPayments";
+import { cvBaseUrl, cvCheckoutPath, cvPaymentUnlocks, refreshCvPayment, startCvPayment } from "@/lib/cvPayments";
 import { DAY_MS, HISTORY_DAYS, WHATSAPP_HISTORY, eraseWhatsAppHistory, inboundHistory, recordOutbound, recordSubmission } from "@/lib/cvWhatsAppHistory";
 export { buildCvPdf };
 
 const GRAPH_VERSION = "v24.0";
 const MAX_ANSWER_LENGTH = 1800;
 const FLOW_NAME = "CribMatch Full CV Builder";
-let cachedFlowId = null;
+const EXPANDED_FLOW_NAME = FLOW_NAME + " V3";
+let cachedFlow = null;
 const CV_SECTIONS = [
   {
     id: "CONTACT",
@@ -301,41 +303,51 @@ function sendCvNextActions(db, to) {
 }
 
 async function getOrCreateFlow() {
-  if (cachedFlowId) return cachedFlowId;
-  const configuredFlowId = String(process.env.WHATSAPP_CV_FLOW_ID || "").trim();
-  if (configuredFlowId) {
-    cachedFlowId = configuredFlowId;
-    return cachedFlowId;
-  }
+  const expandedId = String(process.env.WHATSAPP_CV_FLOW_V3_ID || "").trim();
+  if (expandedId) return { id: expandedId, screen: "GOAL" };
+  if (cachedFlow) return cachedFlow;
+  const legacyId = String(process.env.WHATSAPP_CV_FLOW_ID || "").trim();
   const wabaId = process.env.WHATSAPP_BUSINESS_ACCOUNT_ID;
-  if (!wabaId) throw new Error("WHATSAPP_BUSINESS_ACCOUNT_ID is not configured");
-  const query = new URLSearchParams({ fields: "id,name,status", limit: "100" });
-  const existing = await graphRequest(`${wabaId}/flows?${query.toString()}`, { method: "GET" });
-  const matching = (existing.data || []).find((flow) => flow.name === FLOW_NAME && flow.status === "PUBLISHED");
-  if (matching?.id) {
-    cachedFlowId = String(matching.id);
-    return cachedFlowId;
+  if (!wabaId) {
+    if (legacyId) return { id: legacyId, screen: "GOAL" };
+    throw new Error("WHATSAPP_BUSINESS_ACCOUNT_ID is not configured");
   }
 
+  let published = [];
+  try {
+    const query = new URLSearchParams({ fields: "id,name,status", limit: "100" });
+    const existing = await graphRequest(`${wabaId}/flows?${query.toString()}`, { method: "GET" });
+    published = (existing.data || []).filter((flow) => flow.status === "PUBLISHED");
+    const expanded = published.find((flow) => flow.name === EXPANDED_FLOW_NAME);
+    cachedFlow = { id: String(expanded?.id || await publishCvFlow(wabaId, EXPANDED_FLOW_NAME, CV_FLOW_V3_JSON)), screen: "GOAL" };
+    return cachedFlow;
+  } catch {
+    console.error("[cribmatch-cv-whatsapp] Could not publish expanded CV flow");
+    if (legacyId) return { id: legacyId, screen: "GOAL" };
+    const legacy = published.find((flow) => flow.name === FLOW_NAME);
+    return { id: String(legacy?.id || await publishCvFlow(wabaId, FLOW_NAME, FLOW_JSON)), screen: "CONTACT" };
+  }
+}
+
+async function publishCvFlow(wabaId, name, json) {
   const form = new FormData();
-  form.append("name", FLOW_NAME);
+  form.append("name", name);
   form.append("categories", JSON.stringify(["OTHER"]));
-  form.append("flow_json", JSON.stringify(FLOW_JSON));
+  form.append("flow_json", JSON.stringify(json));
   form.append("publish", "true");
   const created = await graphRequest(`${wabaId}/flows`, { method: "POST", body: form });
   if (!created.id) throw new Error("Meta did not return a WhatsApp Flow ID");
-  cachedFlowId = String(created.id);
-  return cachedFlowId;
+  return String(created.id);
 }
 
 async function sendCvFlow(db, to) {
-  const flowId = await getOrCreateFlow();
+  const { id, screen } = await getOrCreateFlow();
   return sendMessage(db, to, {
     type: "interactive",
     interactive: {
       type: "flow",
       body: { text: "Complete the form to create your CV. You’ll see any charge before checkout." },
-      action: { name: "flow", parameters: { flow_message_version: "3", flow_id: flowId, flow_cta: "Build my CV", flow_action: "navigate", flow_action_payload: { screen: process.env.WHATSAPP_CV_FLOW_ID ? "GOAL" : "CONTACT" } } },
+      action: { name: "flow", parameters: { flow_message_version: "3", flow_id: id, flow_cta: "Build my CV", flow_action: "navigate", flow_action_payload: { screen } } },
     },
   });
 }
@@ -527,8 +539,8 @@ async function generateWhatsAppPdf(db, version, facts) {
   return pdf;
 }
 
-export async function sendPaidCvOnWhatsApp(db, order) {
-  if (!cvPaymentIsPaid(order) || order.channel !== "whatsapp") return null;
+export async function sendUnlockedCvOnWhatsApp(db, order) {
+  if (!cvPaymentUnlocks(order) || order.channel !== "whatsapp") return null;
   const orders = db.collection("cv_payment_orders");
   const version = await db.collection("cv_versions").findOne({ _id: order._id, expiresAt: { $gt: new Date() } });
   if (!version?.phoneDigits || version.priceCents !== order.priceCents) return null;
@@ -544,13 +556,14 @@ export async function sendPaidCvOnWhatsApp(db, order) {
       if (!record?.facts) throw Error("CV details expired");
       pdf = await generateWhatsAppPdf(db, version, record.facts);
     }
-    await sendPdf(db, version.phoneDigits, pdf, version.filename, "Payment confirmed. Your CribMatch CV is attached.");
+    const caption = order.status === "waived" ? "Your CribMatch CV is attached." : "Payment confirmed. Your CribMatch CV is attached.";
+    await sendPdf(db, version.phoneDigits, pdf, version.filename, caption);
   } catch {
     await orders.updateOne({ _id: order._id }, { $unset: { whatsappDelivery: "", whatsappDeliveryClaimedAt: "" } });
     return pdf ? "ready" : "generating";
   }
   await orders.updateOne({ _id: order._id }, { $set: { whatsappDelivery: "sent" }, $unset: { whatsappDeliveryClaimedAt: "" } });
-  await sendCvNextActions(db, version.phoneDigits);
+  await sendCvNextActions(db, version.phoneDigits).catch(() => {});
   return "sent";
 }
 
@@ -567,13 +580,13 @@ async function handleCvPayment(db, from, id, action, supplied) {
   let order = await db.collection("cv_payment_orders").findOne({ _id: id });
   try {
     if (action === "check" && order?.status === "pending") order = await refreshCvPayment(db, order);
-    if (cvPaymentIsPaid(order)) {
-      const state = await sendPaidCvOnWhatsApp(db, order);
+    if (cvPaymentUnlocks(order)) {
+      const state = await sendUnlockedCvOnWhatsApp(db, order);
       if (state === "ready") {
-        await sendText(db, from, `Payment confirmed. Your PDF is available here:\n${paymentLink(version)}`);
+        await sendText(db, from, `Your PDF is available here:\n${paymentLink(version)}`);
         await sendCvNextActions(db, from);
       }
-      else if (state === "generating") await sendActionButtons(db, from, "Payment received. Your CV is being prepared. Tap Check payment again shortly.", [checkPaymentButton(id)]);
+      else if (state === "generating") await sendActionButtons(db, from, "Your CV is being prepared. Tap Check payment again shortly.", [checkPaymentButton(id)]);
       return;
     }
     if (order?.status === "confirmation pending") {
@@ -619,13 +632,13 @@ async function handleCvPayment(db, from, id, action, supplied) {
     }
     order = await startCvPayment(db, version, supplied);
     await db.collection("cv_whatsapp_sessions").deleteOne({ _id: from, paymentCvId: id });
-    if (cvPaymentIsPaid(order)) await sendPaidCvOnWhatsApp(db, order);
+    if (cvPaymentUnlocks(order)) await sendUnlockedCvOnWhatsApp(db, order);
     else await sendActionButtons(db, from, ["starting", "confirmation pending"].includes(order?.status)
       ? "Paynow is opening the EcoCash prompt. Check your phone, then tap Check payment."
       : "Approve the EcoCash prompt on your phone, then tap Check payment.", [checkPaymentButton(id)]);
   } catch {
-    if (cvPaymentIsPaid(order)) {
-      await sendText(db, from, "Your payment is confirmed and your CV is attached. Send START to make another CV, or DELETE to remove your details.");
+    if (cvPaymentUnlocks(order)) {
+      await sendText(db, from, "Your CV is available. Send START to make another CV, or DELETE to remove your details.");
       return;
     }
     await sendActionButtons(db, from, "Payment couldn't start. Choose an option to try again.", paymentButtons(id));

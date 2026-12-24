@@ -1,3 +1,5 @@
+import { ZIMBABWE_JOB_GROUPS, ZIMBABWE_SKILL_LABELS, ZIMBABWE_TARGET_JOBS, ZIMBABWE_TASK_LABELS } from "./zimCvJobs.js";
+
 export const APPLICATION_TYPES = [
   { id: "employment", title: "Employment" },
   { id: "industrial_attachment", title: "Industrial attachment" },
@@ -21,7 +23,7 @@ export const CV_TEMPLATES = [
   { id: "compact", title: "Compact" },
 ];
 
-export const ROLE_LIBRARY = [
+export const ORIGINAL_CV_ROLES = [
   {
     id: "domestic_worker",
     title: "Domestic worker",
@@ -108,7 +110,15 @@ export const ROLE_LIBRARY = [
   },
 ];
 
+const customRole = ORIGINAL_CV_ROLES.at(-1);
+export const ROLE_LIBRARY = [...ORIGINAL_CV_ROLES.slice(0, -1), ...ZIMBABWE_TARGET_JOBS, customRole];
+export const TARGET_JOB_GROUPS = ZIMBABWE_JOB_GROUPS.map(({ title, ids }) => ({
+  title,
+  roles: ids.map(getRoleConfig),
+}));
+
 export const TASK_LABELS = {
+  ...ZIMBABWE_TASK_LABELS,
   lesson_plans: "Planning lessons",
   class_teaching: "Teaching classes",
   marking_work: "Marking learners' work",
@@ -187,6 +197,7 @@ export const TASK_LABELS = {
 };
 
 export const SKILL_LABELS = {
+  ...ZIMBABWE_SKILL_LABELS,
   lesson_planning: "Lesson planning",
   class_management: "Classroom management",
   assessment: "Learner assessment",

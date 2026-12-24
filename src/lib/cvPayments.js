@@ -125,6 +125,10 @@ export function cvPaymentIsPaid(order) {
   return collected.has(order?.status);
 }
 
+export function cvPaymentUnlocks(order) {
+  return cvPaymentIsPaid(order) || order?.status === "waived";
+}
+
 export async function applyCvPaymentUpdate(db, raw, expectedOrder) {
   const update = client().parseStatusUpdate(raw);
   const orders = db.collection("cv_payment_orders");
@@ -153,6 +157,7 @@ export async function refreshCvPayment(db, order) {
 }
 
 export function publicCvPayment(order, version) {
+  if (order?.status === "waived") return { required: false, amount: null, paid: true, status: "ready", checkoutUrl: null };
   return {
     required: Boolean(version.priceCents),
     amount: version.priceCents ? (version.priceCents / 100).toFixed(2) : null,

@@ -1,7 +1,7 @@
 import clientPromise from "@/lib/mongodb";
 import { cvKeyMatches } from "@/lib/cvVersionAccess";
-import { publicCvPayment, refreshCvPayment, startCvPayment } from "@/lib/cvPayments";
-import { sendPaidCvOnWhatsApp } from "@/lib/whatsappResumeBuilder";
+import { cvPaymentUnlocks, publicCvPayment, refreshCvPayment, startCvPayment } from "@/lib/cvPayments";
+import { sendUnlockedCvOnWhatsApp } from "@/lib/whatsappResumeBuilder";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -20,9 +20,9 @@ export async function POST(request, { params }) {
     let order = version.priceCents ? await db.collection("cv_payment_orders").findOne({ _id: id }) : null;
     let generation = null;
     if (version.priceCents) {
-      if (action === "start") order = await startCvPayment(db, version);
+      if (action === "start" && !cvPaymentUnlocks(order)) order = await startCvPayment(db, version);
       else if (order?.status === "pending") order = await refreshCvPayment(db, order);
-      generation = await sendPaidCvOnWhatsApp(db, order);
+      generation = await sendUnlockedCvOnWhatsApp(db, order);
     }
     return Response.json({ ...publicCvPayment(order, version), generating: generation === "generating" }, { headers: privateHeaders });
   } catch {

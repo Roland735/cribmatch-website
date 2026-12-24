@@ -4,6 +4,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { CV_FLOW_V2_JSON } from "./cvWhatsAppFlowV2";
+import { CV_FLOW_V3_JSON } from "./cvWhatsAppFlowV3";
+import { ROLE_LIBRARY, SKILL_LABELS, TARGET_JOB_GROUPS, TASK_LABELS } from "./cvBuilderConfig";
 import { buildCvPdf } from "./cvPdf";
 import { cleanCandidateFacts, candidateFactsFromFlowPayload, writeCandidateCv } from "./cvWriting";
 
@@ -98,6 +100,7 @@ beforeEach(() => {
   vi.stubEnv("WHATSAPP_PHONE_NUMBER_ID", "123");
   vi.stubEnv("WHATSAPP_BUSINESS_ACCOUNT_ID", "456");
   vi.stubEnv("WHATSAPP_CV_FLOW_ID", "");
+  vi.stubEnv("WHATSAPP_CV_FLOW_V3_ID", "");
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
@@ -216,6 +219,18 @@ describe("WhatsApp CV delivery", () => {
   it("preserves the original structured Flow asset", () => {
     expect(JSON.parse(readFileSync("cribmatch-full-cv-builder-v2.flow.json", "utf8"))).toEqual(CV_FLOW_V2_JSON);
   });
+  it("offers the same jobs in the website and the expanded WhatsApp Flow", () => {
+    const asset = JSON.parse(readFileSync("cribmatch-full-cv-builder-v3.flow.json", "utf8"));
+    expect(asset).toEqual(CV_FLOW_V3_JSON);
+    const options = asset.screens[0].layout.children[0].children.find(({ name }) => name === "targetRoleId")["data-source"];
+    const jobs = ROLE_LIBRARY.map(({ id }) => id).sort();
+    expect(jobs.length).toBeGreaterThan(100);
+    expect(options.map(({ id }) => id).sort()).toEqual(jobs);
+    expect(new Set(jobs).size).toBe(jobs.length);
+    expect(options.every(({ title }) => title.length <= 30)).toBe(true);
+    expect(TARGET_JOB_GROUPS.flatMap(({ roles }) => roles.map(({ id }) => id)).sort()).toEqual(jobs.filter((id) => id !== "other"));
+    expect(ROLE_LIBRARY.every(({ tasks, skills }) => tasks.every((id) => TASK_LABELS[id]) && skills.every((id) => SKILL_LABELS[id]))).toBe(true);
+  });
   it("sends a driver CV when the form is submitted without asking for extra text", async () => {
     storage();
     const messages = [];
@@ -291,8 +306,8 @@ describe("WhatsApp CV delivery", () => {
       expect(url).toContain("graph.facebook.com");
       if (url.includes("/flows?")) return Response.json({ data: [] });
       if (url.endsWith("/flows")) {
-        expect(init.body.get("name")).toBe("CribMatch Full CV Builder");
-        expect(JSON.parse(init.body.get("flow_json")).screens[0].id).toBe("CONTACT");
+        expect(init.body.get("name")).toBe("CribMatch Full CV Builder V3");
+        expect(JSON.parse(init.body.get("flow_json")).screens[0].id).toBe("GOAL");
         return Response.json({ id: "published_flow" });
       }
       if (url.endsWith("/media")) {
@@ -305,7 +320,7 @@ describe("WhatsApp CV delivery", () => {
       return Response.json({ messages: [{ id: "message" }] });
     }));
     expect(await handleResumeWhatsAppWebhook(webhook({ id: "start", text: { body: "START" } }))).toEqual({ processed: 1 });
-    expect(messages[0].interactive.action.parameters.flow_action_payload.screen).toBe("CONTACT");
+    expect(messages[0].interactive.action.parameters.flow_action_payload.screen).toBe("GOAL");
     expect(messages[0].interactive.body.text).toBe("Complete the form to create your CV. You’ll see any charge before checkout.");
     const submitted = name === "legacy" ? answers : completeForm(answers);
     expect(await handleResumeWhatsAppWebhook(webhook({ id: "complete", interactive: { nfm_reply: { response_json: JSON.stringify(submitted) } } }))).toEqual({ processed: 1 });
@@ -354,6 +369,8 @@ describe("web PDFs and grounded writing", () => {
     const paid = await getCvVersion(request, { params });
     expect(paid.status).toBe(200);
     expect(await paid.text()).toBe("%PDF-test");
+    order = { status: "waived" };
+    expect((await getCvVersion(request, { params })).status).toBe(200);
     expect((await getCvVersion(new Request("http://localhost/api/cv/version/draft?key=wrong"), { params })).status).toBe(404);
   });
   it("generates an attachment CV through the web API", async () => {
@@ -367,7 +384,7 @@ describe("web PDFs and grounded writing", () => {
     expect(text).toMatch(/industrial attachment in Records management.*Education.*Example College.*expected 2027.*Document classification.*Archive index.*Created a subject index/i);
     for (const value of ["2027-01-04", "Six months", "Introductory cataloguing", "Spreadsheets", "Organised class files", "Helped at a library"]) expect(text).toContain(value);
   });
-  it.each(["classic", "elegant"])("retains every numbered duty in the %s design across page breaks", async (template) => {
+  it.each(["classic", "elegant", "modern", "compact"])("retains every numbered duty in the %s design across page breaks", async (template) => {
     const facts = cleanCandidateFacts({
       candidate: { fullName: "Rudo Moyo" }, goal: { targetRoleId: "school_teacher" },
       workExperience: Array.from({ length: 5 }, (_, job) => ({

@@ -1,11 +1,31 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { jsPDF } from "jspdf";
 import { jobParagraphs } from "./cvWriting";
 import { getRoleConfig, TASK_LABELS } from "./cvBuilderConfig";
 
+const sans = "Noto Sans";
+const serif = "Noto Serif";
+const fonts = [
+  ["NotoSans-Regular.ttf", sans, "normal"],
+  ["NotoSans-Bold.ttf", sans, "bold"],
+  ["NotoSerif-Bold.ttf", serif, "bold"],
+];
+const fontData = new Map();
+
+function embedCvFonts(doc, titleFont) {
+  for (const [file, family, weight] of fonts) {
+    if (family !== sans && family !== titleFont) continue;
+    if (!fontData.has(file)) fontData.set(file, readFileSync(join(process.cwd(), "src/lib/fonts", file), "base64"));
+    doc.addFileToVFS(file, fontData.get(file));
+    doc.addFont(file, family, weight);
+  }
+}
+
 const designs = {
-  classic: { titleFont: "times", ink: "#28343a", margin: 54, name: 32, heading: 16, body: 11, leading: 15, space: 15 },
-  modern: { titleFont: "helvetica", ink: "#17554f", margin: 50, name: 29, heading: 12, body: 11, leading: 16, space: 17 },
-  compact: { titleFont: "helvetica", ink: "#303947", margin: 44, name: 23, heading: 11, body: 10.5, leading: 13.5, space: 10 },
+  classic: { titleFont: serif, ink: "#28343a", margin: 54, name: 32, heading: 16, body: 11.5, leading: 16, space: 15 },
+  modern: { titleFont: sans, ink: "#17554f", margin: 50, name: 29, heading: 13, body: 11.5, leading: 16, space: 17 },
+  compact: { titleFont: sans, ink: "#303947", margin: 44, name: 24, heading: 11.5, body: 11, leading: 14, space: 10 },
 };
 
 const roleGoals = {
@@ -99,6 +119,7 @@ export function buildCvPdf(data) {
   const height = doc.internal.pageSize.getHeight();
   const bottom = height - 50;
   const { margin, titleFont, ink, leading } = design;
+  embedCvFonts(doc, titleFont);
   doc.setProperties({ title: [data.fullName, data.targetRole].filter(Boolean).join(" - "), creator: "CribMatch" });
   const sections = cvSections(data, elegant);
   if (elegant) return buildElegantPdf(doc, data, sections);
@@ -121,7 +142,7 @@ export function buildCvPdf(data) {
     body: {},
   };
   const layout = rows.filter((row) => row.value).map(({ value, style }) => {
-    const settings = { size: design.body, gap: leading + (sparse ? 2 : 0), font: "helvetica", color: "#222a30", ...styles[style] };
+    const settings = { size: design.body, gap: leading + (sparse ? 2 : 0), font: sans, color: "#222a30", ...styles[style] };
     doc.setFont(settings.font, settings.bold ? "bold" : "normal");
     doc.setFontSize(settings.size);
     const str = template === "modern" && style === "heading" ? value.toUpperCase() : value;
@@ -157,7 +178,7 @@ export function buildCvPdf(data) {
   const count = doc.getNumberOfPages();
   if (count > 1) for (let page = 1; page <= count; page++) {
     doc.setPage(page);
-    doc.setFont("helvetica", "normal").setFontSize(9).setTextColor("#45515a");
+    doc.setFont(sans, "normal").setFontSize(9).setTextColor("#45515a");
     doc.text(`${page} / ${count}`, width - margin, height - 28, { align: "right" });
   }
   return Buffer.from(doc.output("arraybuffer"));
@@ -231,23 +252,18 @@ function buildElegantPdf(doc, data, sections) {
   const header = (continued) => {
     doc.setFillColor("#f5f5f4").rect(0, 0, pageWidth, pageHeight, "F");
     let y = continued ? 31 : 43;
-    const size = continued ? 15 : 29;
-    const tracking = continued ? 0.45 : 1.4;
-    doc.setFont("helvetica", "bold").setFontSize(size).setTextColor("#161616");
+    const size = continued ? 16 : 31;
+    doc.setFont(sans, "bold").setFontSize(size).setTextColor("#161616");
     const name = (data.fullName || "Curriculum vitae").toUpperCase();
-    const wrapped = doc.splitTextToSize(name, (right - margin) * (continued ? 0.95 : 0.66));
-    if (!continued && wrapped.length === 1 && name.includes(" ")) {
-      const lastSpace = name.lastIndexOf(" ");
-      wrapped.splice(0, 1, name.slice(0, lastSpace), name.slice(lastSpace + 1));
-    }
+    const wrapped = doc.splitTextToSize(name, right - margin);
     for (const line of wrapped) {
-      doc.text(line, margin, y += size, { charSpace: tracking });
+      doc.text(line, margin, y += size);
       y += continued ? 2 : 7;
     }
     rule(margin, y += 6, right - margin);
-    doc.setFont("helvetica", "normal").setFontSize(10).setTextColor("#272727");
+    doc.setFont(sans, "normal").setFontSize(11).setTextColor("#272727");
     for (const line of doc.splitTextToSize((data.targetRole || "").toUpperCase(), (right - margin) * 0.88)) {
-      doc.text(line, margin, y += 16, { charSpace: 0.35 });
+      doc.text(line, margin, y += 16);
     }
     rule(margin, y += 11, right - margin);
     return y + 14;
@@ -256,10 +272,10 @@ function buildElegantPdf(doc, data, sections) {
   const wrap = (rows, width) => rows.map(({ value, style }) => {
     const heading = style === "heading", bullet = style === "bullet";
     const bold = heading || style === "entry";
-    const size = heading ? 12 : style === "detail" ? 9.5 : shortCv ? 11 : 10.5;
-    doc.setFont("helvetica", heading ? "normal" : bold ? "bold" : "normal").setFontSize(size);
+    const size = heading ? 12 : style === "detail" ? 10 : 11;
+    doc.setFont(sans, bold ? "bold" : "normal").setFontSize(size);
     return {
-      value, style, heading, bullet, bold: bold && !heading, size, gap: heading ? 21 : shortCv ? 16 : 14,
+      value, style, heading, bullet, bold, size, gap: heading ? 21 : shortCv ? 16 : 14.5,
       space: heading ? 15 : style === "entry" || style === "paragraph" ? 6 : 1,
       lines: doc.splitTextToSize(heading ? value.toUpperCase() : value, width - (heading ? 23 : bullet ? 10 : 0)),
     };
@@ -301,7 +317,7 @@ function buildElegantPdf(doc, data, sections) {
       y += row.space;
       for (const [lineIndex, line] of row.lines.entries()) {
         if (y + row.gap > bottom) nextPage();
-        doc.setFont("helvetica", row.bold ? "bold" : "normal").setFontSize(row.size).setTextColor(row.heading ? "#252525" : "#383838");
+        doc.setFont(sans, row.bold ? "bold" : "normal").setFontSize(row.size).setTextColor(row.heading ? "#252525" : "#383838");
         if (row.heading && !lineIndex) marker(row.value, x + 8, y + row.size - 3.5);
         if (row.bullet && lineIndex === 0) doc.text("-", x, y + row.size, { charSpace: 0 });
         doc.text(line, x + (row.heading ? 23 : row.bullet ? 10 : 0), y + row.size, { charSpace: 0 });
@@ -312,7 +328,7 @@ function buildElegantPdf(doc, data, sections) {
   }
   const pageCount = doc.getNumberOfPages();
   if (pageCount > 1) for (let page = 1; page <= pageCount; page++) {
-    doc.setPage(page).setFont("helvetica", "normal").setFontSize(9).setTextColor("#505050");
+    doc.setPage(page).setFont(sans, "normal").setFontSize(9).setTextColor("#505050");
     doc.text(page + " / " + pageCount, right, bottom + 20, { align: "right" });
   }
   return Buffer.from(doc.output("arraybuffer"));

@@ -33,7 +33,7 @@ export default function CheckoutClient({ id, accessKey }) {
     </div>
     {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
     {order?.paid && !order.generating ? <a className="inline-flex rounded-xl bg-emerald-800 px-5 py-3 font-semibold text-white" href={file} download>Download PDF</a> : <>
-      {order?.generating && <p className="text-sm">Payment confirmed. Your CV is being generated.</p>}
+      {order?.generating && <p className="text-sm">Your CV is being generated.</p>}
       {!order?.paid && order?.amount && <p className="text-2xl font-semibold">USD {order.amount}</p>}
       {blocked && <p className="text-sm">Payment status: {order.status}. Contact CribMatch if you need help with this payment.</p>}
       {order?.status === "pending" && <p className="text-sm">Paynow is waiting for payment. If you already paid, check the status below.</p>}

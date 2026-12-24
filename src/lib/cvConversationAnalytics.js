@@ -11,6 +11,7 @@ export const STAGES = {
   submitted: { label: "CV submitted", next: "Start payment" },
   checkout: { label: "Payment started", next: "Confirm payment" },
   paid: { label: "Payment confirmed", next: "Send the PDF" },
+  waived: { label: "Released by admin", next: "Send the PDF" },
   completed: { label: "PDF sent" },
 };
 
@@ -52,12 +53,13 @@ function threadPipeline(now, phone, days = HISTORY_DAYS) {
     } },
     { $set: {
       form: { $or: ["$form", "$submitted"] },
-      checkout: present("$orders"),
+      checkout: present({ $filter: { input: "$orders", as: "order", cond: { $ne: ["$$order.status", "waived"] } } }),
       confirmed: { $filter: { input: "$orders", as: "order", cond: { $in: ["$$order.status", CV_PAID_STATUSES] } } },
+      released: { $filter: { input: "$orders", as: "order", cond: { $eq: ["$$order.status", "waived"] } } },
     } },
     { $set: {
       paid: present("$confirmed"),
-      complete: { $or: ["$freeComplete", { $in: ["sent", "$confirmed.whatsappDelivery"] }] },
+      complete: { $or: ["$freeComplete", { $in: ["sent", "$confirmed.whatsappDelivery"] }, { $in: ["sent", "$released.whatsappDelivery"] }] },
       lastAt: { $max: ["$lastAt", { $max: "$orders.updatedAt" }] },
     } },
     { $set: {
@@ -65,6 +67,7 @@ function threadPipeline(now, phone, days = HISTORY_DAYS) {
         branches: [
           { case: "$complete", then: "completed" },
           { case: "$paid", then: "paid" },
+          { case: present("$released"), then: "waived" },
           { case: "$checkout", then: "checkout" },
           { case: present("$paidSubmissions"), then: "submitted" },
           { case: "$submitted", then: "free" },

@@ -75,11 +75,11 @@ export default async function ConversationPage({ params, searchParams }) {
           </dl>
           {thread.orders.length > 0 && (
             <div className="mt-5 border-t border-white/10 pt-4">
-              <h3 className="text-sm font-semibold">Payment attempts</h3>
+              <h3 className="text-sm font-semibold">Payment and release activity</h3>
               <ul className="mt-2 space-y-2">
                 {thread.orders.map((order) => (
                   <li key={order._id} className="flex flex-wrap justify-between gap-1 text-xs text-slate-300">
-                    <Link href={"/admin/cvs/" + order._id} prefetch={false} className="font-medium text-emerald-200 hover:underline">{order.method === "ecocash" ? "EcoCash" : "Online checkout"}</Link>
+                    <Link href={"/admin/cvs/" + order._id} prefetch={false} className="font-medium text-emerald-200 hover:underline">{order.status === "waived" ? "Admin release" : order.method === "ecocash" ? "EcoCash" : "Online checkout"}</Link>
                     <span className="capitalize">{order.status}</span>
                     <span className="w-full text-slate-400">{dateTime.format(order.createdAt)}</span>
                   </li>

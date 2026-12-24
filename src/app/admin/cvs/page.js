@@ -3,9 +3,11 @@ import { getServerSession } from "next-auth";
 import { redirect } from "next/navigation";
 import { authOptions } from "@/lib/auth";
 import clientPromise from "@/lib/mongodb";
-import { cvPaymentSetup } from "@/lib/cvPayments";
+import { CV_PAID_STATUSES, cvPaymentSetup } from "@/lib/cvPayments";
 import { getCvPriceCents } from "@/lib/cvPricing";
+import { cvReleaseCodeIsSet } from "@/lib/cvAdminRelease";
 import CvPriceForm from "./CvPriceForm";
+import CvReleaseCodeForm from "./CvReleaseCodeForm";
 
 export const metadata = { title: "CV payments and submissions" };
 const perPage = 25;
@@ -22,10 +24,11 @@ export default async function AdminCvsPage({ searchParams }) {
   const page = Math.max(1, Math.min(1000, Number.parseInt(requestedPage, 10) || 1));
   const db = (await clientPromise).db();
   const orders = db.collection("cv_payment_orders");
-  const [priceCents, gross, submissions, ledger] = await Promise.all([
+  const [priceCents, codeConfigured, gross, submissions, ledger] = await Promise.all([
     getCvPriceCents(db),
+    cvReleaseCodeIsSet(db),
     orders.aggregate([
-      { $match: { currency: "USD", status: { $in: ["paid", "awaiting delivery", "delivered"] } } },
+      { $match: { currency: "USD", status: { $in: CV_PAID_STATUSES } } },
       { $group: { _id: null, cents: { $sum: "$priceCents" }, count: { $sum: 1 } } },
     ]).next(),
     db.collection("cv_versions").aggregate([
@@ -42,13 +45,16 @@ export default async function AdminCvsPage({ searchParams }) {
       projection: { priceCents: 1, status: 1, paynowReference: 1, channel: 1, updatedAt: 1 },
     }).sort({ updatedAt: -1 }).limit(15).toArray(),
   ]);
-  const status = (row) => row.order[0]?.status || (row.priceCents ? "unpaid" : "free");
+  const status = (row) => row.order[0]?.status === "waived" ? "Admin release" : row.order[0]?.status || (row.priceCents ? "unpaid" : "free");
   return <div className="space-y-8">
     <header className="flex flex-wrap items-start justify-between gap-4">
       <div><h1 className="text-3xl font-bold">CV dashboard</h1><p className="mt-2 text-slate-300">Review candidate submissions, generated PDFs and Paynow payments.</p></div>
       <Link href="/cv/preview" className="rounded-xl border border-white/20 px-4 py-2 text-sm font-semibold">Preview a sample CV</Link>
     </header>
-    <CvPriceForm priceCents={priceCents} setup={cvPaymentSetup()} />
+    <div className="grid gap-4 lg:grid-cols-2">
+      <CvPriceForm priceCents={priceCents} setup={cvPaymentSetup()} />
+      <CvReleaseCodeForm initialConfigured={codeConfigured} />
+    </div>
     <div className="grid gap-4 sm:grid-cols-2">
       <div className="rounded-xl border border-white/10 bg-white/5 p-5"><p className="text-sm text-slate-300">Gross CV payments confirmed by Paynow</p><p className="mt-2 text-3xl font-semibold">{money(gross?.cents)}</p><p className="mt-2 text-xs text-slate-400">Before fees. Pending, disputed and refunded payments are excluded.</p></div>
       <div className="rounded-xl border border-white/10 bg-white/5 p-5"><p className="text-sm text-slate-300">Confirmed payments</p><p className="mt-2 text-3xl font-semibold">{gross?.count || 0}</p></div>
@@ -65,7 +71,7 @@ export default async function AdminCvsPage({ searchParams }) {
               <td className="px-4 py-3">{facts?.goal?.targetRole || facts?.targetRole || "—"}</td>
               <td className="px-4 py-3">{row.channel === "whatsapp" ? "WhatsApp" : "Web"}</td>
               <td className="whitespace-nowrap px-4 py-3">{row.createdAt.toISOString().slice(0, 10)}</td>
-              <td className="px-4 py-3 capitalize">{status(row)}{row.priceCents ? " · " + money(row.priceCents) : ""}</td>
+              <td className="px-4 py-3 capitalize">{status(row)}{row.priceCents && row.order[0]?.status !== "waived" ? " · " + money(row.priceCents) : ""}</td>
               <td className="px-4 py-3">{row.hasPdf ? <a href={"/api/admin/cvs/" + row._id} className="underline">PDF</a> : "Not generated yet"}</td>
             </tr>;
           })}</tbody>

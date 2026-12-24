@@ -1,6 +1,6 @@
 import clientPromise from "@/lib/mongodb";
 import { applyCvPaymentUpdate } from "@/lib/cvPayments";
-import { sendPaidCvOnWhatsApp } from "@/lib/whatsappResumeBuilder";
+import { sendUnlockedCvOnWhatsApp } from "@/lib/whatsappResumeBuilder";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -13,7 +13,7 @@ export async function POST(request) {
   try { order = await applyCvPaymentUpdate(db, raw); }
   catch { return new Response("Could not verify update", { status: 422 }); }
   try {
-    if (await sendPaidCvOnWhatsApp(db, order) === "generating") return new Response("CV generation pending", { status: 503 });
+    if (await sendUnlockedCvOnWhatsApp(db, order) === "generating") return new Response("CV generation pending", { status: 503 });
   } catch { return new Response("CV generation pending", { status: 503 }); }
   return new Response("OK");
 }

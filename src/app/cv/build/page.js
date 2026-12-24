@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import {
   CV_TEMPLATES, APPLICATION_TYPES, AWARDING_BODIES, EDUCATION_LEVELS, EDUCATION_STATUSES, EXPERIENCE_TYPES,
-  LANGUAGE_PROFICIENCIES, PERSONAL_QUALITY_OPTIONS, ROLE_LIBRARY, SKILL_LABELS, TASK_LABELS, getRoleConfig,
+  LANGUAGE_PROFICIENCIES, PERSONAL_QUALITY_OPTIONS, TARGET_JOB_GROUPS, SKILL_LABELS, TASK_LABELS, getRoleConfig,
 } from "@/lib/cvBuilderConfig";
 
 const stageNames = ["Your goal", "Contact details", "Experience", "Education and training", "Skills and useful extras", "Check your details"];
@@ -95,8 +95,15 @@ export default function CvBuildPage() {
         {stage === 0 && <>{sectionCard(stageNames[stage], <>
           {select("CV design", facts.template, (v) => update(["template"], v), CV_TEMPLATES)}
           {select("What are you preparing your CV for?", facts.goal.applicationType, (value) => update(["goal", "applicationType"], value), APPLICATION_TYPES)}
-          {select("What job or field are you applying for?", facts.goal.targetRoleId, setRole, ROLE_LIBRARY)}
-          {["other", "school_teacher"].includes(facts.goal.targetRoleId) && input("Job title or field", facts.goal.targetRole, (value) => update(["goal", "targetRole"], value), { required: true, maxLength: 100, placeholder: "For example, farm worker" })}
+          <label className={labelClass}>What job or field are you applying for?
+            <select className={fieldClass} value={facts.goal.targetRoleId} onChange={(event) => setRole(event.target.value)}>
+              <option value="other">Other / enter a job title</option>
+              {TARGET_JOB_GROUPS.map(({ title, roles }) => <optgroup key={title} label={title}>
+                {roles.map((role) => <option key={role.id} value={role.id}>{role.title}</option>)}
+              </optgroup>)}
+            </select>
+          </label>
+          {input("Exact job title", facts.goal.targetRole, (value) => update(["goal", "targetRole"], value), { required: true, maxLength: 100, placeholder: "For example, Class 2 truck driver" })}
           {facts.goal.applicationType !== "employment" && <>{input("Attachment or internship field", facts.goal.targetField, (value) => update(["goal", "targetField"], value), { placeholder: "Optional" })}<div className="grid gap-4 sm:grid-cols-2">{input("Available start date", facts.goal.attachmentStartDate, (value) => update(["goal", "attachmentStartDate"], value), { type: "date" })}{input("Required duration", facts.goal.attachmentDuration, (value) => update(["goal", "attachmentDuration"], value), { placeholder: "For example, 6 months" })}</div></>}
           <p className="text-sm font-semibold">Which kinds of experience have you had? <span className="font-normal text-slate-500">Select all that apply.</span></p>{checkList(EXPERIENCE_TYPES, facts.experienceTypes, (id) => toggle(["experienceTypes"], id))}
         </>)}</>}
