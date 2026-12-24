@@ -17,10 +17,11 @@ export const EXPERIENCE_TYPES = [
 ];
 
 export const CV_TEMPLATES = [
-  { id: "elegant", title: "Elegant" },
-  { id: "classic", title: "Classic" },
-  { id: "modern", title: "Modern" },
-  { id: "compact", title: "Compact" },
+  { id: "elegant", title: "Elegant", description: "Soft rose, serif headings and a left sidebar." },
+  { id: "classic", title: "Classic", description: "Warm ivory, navy and serif headings." },
+  { id: "modern", title: "Modern", description: "A deep teal banner with mint accents." },
+  { id: "compact", title: "Compact", description: "Terracotta details and tighter spacing." },
+  { id: "stylish", title: "Stylish", description: "Plum and gold with a bold header and right sidebar." },
 ];
 
 export const ORIGINAL_CV_ROLES = [

@@ -23,9 +23,26 @@ function embedCvFonts(doc, titleFont) {
 }
 
 const designs = {
-  classic: { titleFont: serif, ink: "#28343a", margin: 54, name: 32, heading: 16, body: 11.5, leading: 16, space: 15 },
-  modern: { titleFont: sans, ink: "#17554f", margin: 50, name: 29, heading: 13, body: 11.5, leading: 16, space: 17 },
-  compact: { titleFont: sans, ink: "#303947", margin: 44, name: 24, heading: 11.5, body: 11, leading: 14, space: 10 },
+  elegant: {
+    titleFont: serif, accent: "#713D69", shade: "#F6EAF1", dark: "#3E2641", paper: "#FFFCFE",
+    margin: 43, name: 31, heading: 12, body: 10.7, leading: 15, spacing: 13, section: "tab", sidebar: "left",
+  },
+  classic: {
+    titleFont: serif, accent: "#705124", shade: "#E8DBBF", dark: "#26374A", paper: "#FFFCF5",
+    margin: 52, name: 33, heading: 14, body: 10.8, leading: 15.5, spacing: 15, section: "rule",
+  },
+  modern: {
+    titleFont: sans, accent: "#1A695C", shade: "#DDF4E9", dark: "#123F39", paper: "#FFFFFF",
+    margin: 45, name: 33, heading: 12, body: 10.7, leading: 15, spacing: 14, section: "band",
+  },
+  compact: {
+    titleFont: sans, accent: "#97452F", shade: "#FBE9DF", dark: "#3E302C", paper: "#FFFEFD",
+    margin: 43, name: 29, heading: 11.5, body: 10.4, leading: 13.4, spacing: 10, section: "dot",
+  },
+  stylish: {
+    titleFont: serif, accent: "#8C2570", shade: "#F4E4F1", dark: "#3D193B", paper: "#FFFCFE",
+    margin: 46, name: 35, heading: 12, body: 10.7, leading: 15, spacing: 14, section: "split", sidebar: "right",
+  },
 };
 
 const roleGoals = {
@@ -110,227 +127,304 @@ function cvSections(data, prose) {
   return contentRows;
 }
 
+const bodyInk = "#283141";
+const muted = "#4B5767";
+const footerInk = "#526071";
+
+function textStyle(doc, { font = sans, bold = false, size, color = bodyInk }) {
+  doc.setFont(font, bold ? "bold" : "normal").setFontSize(size).setTextColor(color);
+}
+
+function wrapText(doc, value, width, style) {
+  textStyle(doc, style);
+  return doc.splitTextToSize(String(value || "").normalize("NFC"), width).filter(Boolean);
+}
+
+function drawLines(doc, lines, x, y, style, gap, align = "left") {
+  textStyle(doc, style);
+  lines.forEach((line, index) => doc.text(line, x, y + style.size + index * gap, { align }));
+}
+
+function fill(doc, color, x, y, width, height) {
+  doc.setFillColor(color).rect(x, y, width, height, "F");
+}
+
+function rule(doc, color, x, y, width, weight = 0.65) {
+  doc.setDrawColor(color).setLineWidth(weight).line(x, y, x + width, y);
+}
+
+function headingText(doc, data, design, width, colors) {
+  const name = { font: design.titleFont, bold: true, size: design.name, color: colors.name };
+  const role = { size: design.section === "dot" ? 11.5 : 12, color: colors.role };
+  const nameLines = wrapText(doc, data.fullName || "Curriculum vitae", width, name);
+  const roleLines = wrapText(doc, data.targetRole, width, role);
+  const nameGap = name.size * 1.15;
+  const roleGap = 16;
+  const roleOffset = nameGap * nameLines.length + (roleLines.length ? 4 : 0);
+
+  return {
+    height: roleOffset + roleGap * roleLines.length,
+    draw(x, y, align) {
+      drawLines(doc, nameLines, x, y, name, nameGap, align);
+      drawLines(doc, roleLines, x, y + roleOffset, role, roleGap, align);
+    },
+  };
+}
+
+function contactText(doc, contacts, width, color = muted, stacked = false) {
+  const normal = { size: 9.5, color };
+  textStyle(doc, normal);
+  const lines = [];
+  for (const contact of contacts) {
+    const candidate = lines.length && !stacked ? lines.at(-1) + "  |  " + contact : "";
+    if (candidate && doc.getTextWidth(candidate) <= width) lines[lines.length - 1] = candidate;
+    else lines.push(...wrapText(doc, contact, width, normal));
+  }
+  return { height: lines.length * 14, draw: (x, y, align) => drawLines(doc, lines, x, y, normal, 14, align) };
+}
+
+function contactDetails(data) {
+  return [
+    data.phone, data.email, data.location, data.links,
+    data.dateOfBirth && "Date of birth: " + data.dateOfBirth,
+    data.idNumber && "ID / passport: " + data.idNumber,
+  ].filter(Boolean);
+}
+
+function firstPageHeader(doc, data, design, width) {
+  const { margin, accent, shade, dark, section, sidebar } = design;
+  const area = width - 2 * margin;
+  const contact = sidebar ? [] : contactDetails(data);
+  const standard = { name: dark, role: accent };
+
+  if (section === "tab") {
+    const heading = headingText(doc, data, design, area - 36, standard);
+    const blockHeight = 27 + heading.height;
+    fill(doc, shade, margin, 37, area, blockHeight);
+    fill(doc, accent, margin, 37, 5, blockHeight);
+    heading.draw(margin + 18, 37 + (blockHeight - heading.height) / 2 - 2);
+    return 37 + blockHeight + 25;
+  }
+
+  if (section === "rule") {
+    const heading = headingText(doc, data, design, area - 18, standard);
+    const details = contactText(doc, contact, area - 18);
+    rule(doc, accent, margin, 37, area, 1.3);
+    heading.draw(width / 2, 48, "center");
+    const afterName = 49 + heading.height;
+    details.draw(width / 2, afterName + 3, "center");
+    const edge = afterName + details.height + 13;
+    rule(doc, shade, margin, edge, area);
+    return edge + 22;
+  }
+
+  if (section === "band") {
+    const heading = headingText(doc, data, design, area, { name: "#FFFFFF", role: "#D1F3E4" });
+    const details = contactText(doc, contact, area, "#EDF9F4");
+    const afterName = 29 + heading.height + (contact.length ? 9 : 0);
+    const height = afterName + details.height + 18;
+    fill(doc, dark, 0, 0, width, height);
+    fill(doc, "#73C8AA", margin, height - 3, 63, 3);
+    heading.draw(margin, 27);
+    details.draw(margin, afterName);
+    return height + 26;
+  }
+
+  if (section === "dot") {
+    const heading = headingText(doc, data, design, area, standard);
+    const details = contactText(doc, contact, area - 22, dark);
+    fill(doc, accent, margin, 36, 42, 3);
+    heading.draw(margin, 43);
+    const afterName = 48 + heading.height;
+    if (contact.length) {
+      fill(doc, shade, margin, afterName, area, details.height + 12);
+      details.draw(margin + 11, afterName + 5);
+    }
+    return afterName + (contact.length ? details.height + 27 : 12);
+  }
+
+  const heading = headingText(doc, data, design, area - 111, { name: "#FFFFFF", role: "#F1C7EC" });
+  const masthead = 38;
+  const mastheadHeight = Math.max(104, heading.height + 37);
+  const right = width - margin;
+  const seam = masthead + mastheadHeight;
+  fill(doc, dark, margin, masthead, area, mastheadHeight);
+  doc.setFillColor(accent).triangle(right - 79, masthead, right, masthead, right, seam, "F");
+  doc.setFillColor("#B462A5").triangle(right - 43, masthead, right, masthead, right, masthead + 58, "F");
+  heading.draw(margin + 18, masthead + (mastheadHeight - heading.height) / 2 - 2);
+  fill(doc, "#E2AF63", margin, seam - 3, 62, 3);
+  return seam + 23;
+}
+
+function drawSidebar(doc, data, sections, design, width, top, bottom) {
+  if (!design.sidebar) return { sections, width: 0 };
+
+  const sidebarWidth = 155;
+  const padding = 13;
+  const innerWidth = sidebarWidth - 2 * padding;
+  const wanted = new Set(["Skills", "Core expertise", "Languages"]);
+  const putAside = new Set();
+  const items = [];
+  let available = bottom - top - 2 * padding;
+
+  function addGroup(title, values, gapAfter = 0) {
+    const content = contactText(doc, values, innerWidth, design.dark, true);
+    const height = 20 + content.height + gapAfter;
+    if (!content.height || height > available) return false;
+    items.push({ title, content, height });
+    available -= height;
+    return true;
+  }
+
+  const contacts = contactDetails(data);
+  const contactMoved = addGroup("Contact", contacts, 12);
+  for (const [index, row] of sections.entries()) {
+    if (row.style !== "heading" || !wanted.has(row.value)) continue;
+    const indexes = [];
+    for (let next = index + 1; next < sections.length && sections[next].style !== "heading"; next++) indexes.push(next);
+    if (addGroup(row.value, indexes.map((next) => sections[next].value), 12)) {
+      putAside.add(index);
+      indexes.forEach((next) => putAside.add(next));
+    }
+  }
+  const remaining = sections.filter((_, index) => !putAside.has(index));
+  if (contacts.length && !contactMoved) remaining.unshift(
+    { value: "Contact", style: "heading" },
+    ...contacts.map((value) => ({ value, style: "body" })),
+  );
+  if (!items.length) return { sections: remaining, width: 0 };
+
+  const x = design.sidebar === "left" ? design.margin : width - design.margin - sidebarWidth;
+  const innerX = x + padding;
+  fill(doc, design.shade, x, top, sidebarWidth, bottom - top);
+  if (design.sidebar === "right") fill(doc, design.accent, x, top, sidebarWidth, 2.5);
+  let y = top + padding;
+  for (const { title, content, height } of items) {
+    textStyle(doc, { bold: true, size: 9, color: design.accent });
+    doc.text(title.toUpperCase(), innerX, y + 9);
+    rule(doc, design.accent, innerX, y + 13, innerWidth, 0.35);
+    content.draw(innerX, y + 17);
+    y += height;
+  }
+  return { sections: remaining, width: sidebarWidth + 21 };
+}
+
+function drawPage(doc, data, design, width, height, continuation) {
+  fill(doc, design.paper, 0, 0, width, height);
+  if (!continuation) return firstPageHeader(doc, data, design, width);
+
+  const { margin, accent, dark, titleFont } = design;
+  const area = width - 2 * margin;
+  fill(doc, accent, margin, 34, 24, 2.5);
+  const style = { font: titleFont, bold: true, size: 12, color: dark };
+  const name = wrapText(doc, data.fullName || "Curriculum vitae", area, style);
+  drawLines(doc, name, margin, 42, style, 15);
+  const separator = 47 + 15 * name.length;
+  rule(doc, design.shade, margin, separator, area);
+  return separator + 13;
+}
+
+function layOutRows(doc, sections, design, width) {
+  const styles = {
+    heading: {
+      font: design.section === "rule" ? serif : sans,
+      bold: true, size: design.heading, color: design.accent, gap: design.heading + 7,
+      before: design.spacing, after: 3,
+      indent: design.section === "band" || design.section === "split" ? 9 : design.section === "dot" ? 12 : 0,
+    },
+    entry: { bold: true, color: design.dark, before: 5 },
+    detail: { size: 9.5, color: muted, gap: 13 },
+    paragraph: { before: 4 },
+    bullet: { indent: 13 },
+  };
+  return sections.map(({ value, style }) => {
+    const settings = { size: design.body, gap: design.leading, before: 0, after: 0, indent: 0, ...styles[style] };
+    const heading = style === "heading";
+    const title = heading && ["band", "split"].includes(design.section) ? value.toUpperCase() : value;
+    const padding = heading && ["band", "split"].includes(design.section) ? 12 : 0;
+    return { ...settings, style, lines: wrapText(doc, title, width - settings.indent - padding, settings) };
+  }).filter(({ lines }) => lines.length);
+}
+
+function drawRowLine(doc, row, line, first, last, x, y, width, design) {
+  if (row.style === "heading") {
+    if (design.section === "band") fill(doc, design.shade, x, y - 1, width, row.gap - 1);
+    if (design.section === "split") {
+      fill(doc, design.shade, x, y - 1, width, row.gap - 1);
+      fill(doc, design.accent, x, y - 1, 2.5, row.gap - 1);
+    }
+    if (first && design.section === "dot") {
+      doc.setFillColor(design.accent).circle(x + 3.3, y + row.size - 3, 2.2, "F");
+    }
+    if (last && ["tab", "rule"].includes(design.section)) rule(doc, design.shade, x, y + row.gap - 2, width);
+  }
+  textStyle(doc, row);
+  if (first && row.style === "bullet") {
+    doc.setFillColor(design.accent).circle(x + 3, y + row.size - 3, 1.5, "F");
+  }
+  doc.text(line, x + row.indent, y + row.size);
+}
+
 export function buildCvPdf(data) {
-  const elegant = !Object.hasOwn(designs, data.template);
-  const template = elegant ? "modern" : data.template;
+  const template = Object.hasOwn(designs, data.template) ? data.template : "elegant";
   const design = designs[template];
-  const doc = new jsPDF({ unit: "pt", format: "a4", putOnlyUsedFonts: true, floatPrecision: 3 });
+  const doc = new jsPDF({ unit: "pt", format: "a4", putOnlyUsedFonts: true, floatPrecision: 3, compress: true });
   const width = doc.internal.pageSize.getWidth();
   const height = doc.internal.pageSize.getHeight();
-  const bottom = height - 50;
-  const { margin, titleFont, ink, leading } = design;
-  embedCvFonts(doc, titleFont);
+  const bottom = height - 49;
+  const columnWidth = width - 2 * design.margin;
+  embedCvFonts(doc, design.titleFont);
   doc.setProperties({ title: [data.fullName, data.targetRole].filter(Boolean).join(" - "), creator: "CribMatch" });
-  const sections = cvSections(data, elegant);
-  if (elegant) return buildElegantPdf(doc, data, sections);
-  const sparse = sections.length < 13 && sections.reduce((n, r) => n + r.value.length, 0) < 750 && template !== "compact";
-  const rows = [
-    { value: data.fullName, style: "name" }, { value: data.targetRole, style: "role" },
-    { value: [data.phone, data.email, data.location].filter(Boolean).join("  |  "), style: "contact" },
-    { value: data.links, style: "contact" },
-    { value: [data.dateOfBirth && `Date of birth: ${data.dateOfBirth}`, data.idNumber && `ID / passport: ${data.idNumber}`].filter(Boolean).join("  |  "), style: "contact" },
-    ...sections,
-  ];
-  const styles = {
-    name: { font: titleFont, bold: true, size: design.name, gap: design.name * 1.16 },
-    role: { size: 14, color: ink, gap: 21 },
-    contact: { size: 10, gap: 14, color: "#42505a" },
-    heading: { font: titleFont, size: design.heading, bold: true, color: ink, before: design.space + (sparse ? 8 : 0), gap: design.heading + 7 },
-    entry: { bold: true, before: 4 },
-    detail: { size: 10, color: "#45515a", gap: 14 },
-    bullet: { indent: 12 },
-    body: {},
+  let top = drawPage(doc, data, design, width, height, false);
+  const sidebar = drawSidebar(doc, data, cvSections(data, template === "elegant"), design, width, top, bottom);
+  const fullRows = layOutRows(doc, sidebar.sections, design, columnWidth);
+  const firstWidth = columnWidth - sidebar.width;
+  const firstRows = sidebar.width ? layOutRows(doc, sidebar.sections, design, firstWidth) : fullRows;
+  const firstX = design.margin + (design.sidebar === "left" ? sidebar.width : 0);
+  let firstPage = true;
+  let y = top;
+  const nextPage = () => {
+    doc.addPage();
+    firstPage = false;
+    top = drawPage(doc, data, design, width, height, true);
+    y = top;
   };
-  const layout = rows.filter((row) => row.value).map(({ value, style }) => {
-    const settings = { size: design.body, gap: leading + (sparse ? 2 : 0), font: sans, color: "#222a30", ...styles[style] };
-    doc.setFont(settings.font, settings.bold ? "bold" : "normal");
-    doc.setFontSize(settings.size);
-    const str = template === "modern" && style === "heading" ? value.toUpperCase() : value;
-    return { style, ...settings, lines: doc.splitTextToSize(str, width - 2 * margin - (settings.indent || 0)) };
-  });
-  let y = margin;
-  const pageBreak = () => { doc.addPage(); y = margin; };
-  for (const [index, row] of layout.entries()) {
-    // Reserve space for a heading, its entry/date lines and the first line of content.
+  for (let index = 0; index < fullRows.length; index++) {
+    const rows = firstPage ? firstRows : fullRows;
+    let row = rows[index];
     let keep = Math.min(2, row.lines.length) * row.gap;
     if (["heading", "entry", "detail"].includes(row.style)) {
-      keep = row.lines.length * row.gap;
-      for (const next of layout.slice(index + 1)) {
+      keep = row.lines.length * row.gap + row.after;
+      for (const next of rows.slice(index + 1)) {
         if (next.style === "heading") break;
         const metadata = next.style === "entry" || next.style === "detail";
-        keep += (next.before || 0) + next.gap * (metadata ? next.lines.length : 1);
+        keep += next.before + next.gap * (metadata ? next.lines.length : Math.min(2, next.lines.length));
         if (!metadata) break;
       }
     }
-    if (y > margin && y + (row.before || 0) + keep > bottom) pageBreak();
-    if (y > margin) y += row.before || 0;
-    doc.setFont(row.font, row.bold ? "bold" : "normal");
-    doc.setFontSize(row.size);
-    doc.setTextColor(row.color);
-    row.lines.forEach((line, i) => {
-      if (y + row.gap > bottom) pageBreak();
-      const baseline = y + row.size;
-      if (row.style === "bullet" && !i) doc.text("-", margin, baseline);
-      doc.text(line, margin + (row.indent || 0), baseline);
+    if (y > top && y + row.before + keep > bottom) {
+      nextPage();
+      row = fullRows[index];
+    }
+    if (y > top) y += row.before;
+    row.lines.forEach((line, lineIndex) => {
+      if (y + row.gap > bottom) nextPage();
+      drawRowLine(doc, row, line, lineIndex === 0, lineIndex === row.lines.length - 1,
+        firstPage ? firstX : design.margin, y, firstPage ? firstWidth : columnWidth, design);
       y += row.gap;
     });
+    y += row.after;
   }
+
   const count = doc.getNumberOfPages();
-  if (count > 1) for (let page = 1; page <= count; page++) {
+  for (let page = 1; page <= count; page++) {
     doc.setPage(page);
-    doc.setFont(sans, "normal").setFontSize(9).setTextColor("#45515a");
-    doc.text(`${page} / ${count}`, width - margin, height - 28, { align: "right" });
+    const right = width - design.margin;
+    rule(doc, design.shade, design.margin, height - 39, columnWidth);
+    if (count > 1) {
+      textStyle(doc, { size: 9, color: footerInk });
+      doc.text(page + " / " + count, right, height - 27, { align: "right" });
+    }
   }
   return Buffer.from(doc.output("arraybuffer"));
 }
-
-
-// The reference design uses two separate columns. Each column paginates
-// independently so a long profile or experience section never clips the other.
-function buildElegantPdf(doc, data, sections) {
-  const margin = 40;
-  const pageWidth = doc.internal.pageSize.getWidth();
-  const pageHeight = doc.internal.pageSize.getHeight();
-  const right = pageWidth - margin;
-  const bottom = pageHeight - 48;
-  const column = 144;
-  const gutter = 55;
-  const rule = (x, y, width) => doc.setDrawColor("#aaa9a7").setLineWidth(0.55).line(x, y, x + width, y);
-  const marker = (label, x, y) => {
-    doc.setDrawColor("#515151").setFillColor("#515151").setLineWidth(0.65).circle(x, y, 8, "S");
-    if (label === "About me" || label === "References") {
-      doc.circle(x, y - 2.35, 1.85, "F");
-      doc.ellipse(x, y + 2.1, 3.55, 1.9, "F");
-    } else if (label === "Education" || label === "Certifications and training") {
-      doc.lines([[5, 2.6], [-5, 2.6], [-5, -2.6], [5, -2.6]], x, y - 3.6, [1, 1], "F", true);
-      doc.line(x - 2.8, y + 1.35, x - 2.8, y + 3.8).line(x - 2.8, y + 3.8, x + 2.8, y + 3.8);
-    } else if (label === "Contact") {
-      doc.roundedRect(x - 2.5, y - 4, 5, 8, 0.8, 0.8, "S").line(x - 1, y + 2.3, x + 1, y + 2.3);
-    } else if (label === "Experience" || label === "Practical experience") {
-      doc.rect(x - 1.8, y - 4, 3.6, 2.5, "S").roundedRect(x - 4.7, y - 2.4, 9.4, 6.3, 0.8, 0.8, "F");
-    } else {
-      doc.line(x - 3.5, y - 2.6, x + 3.5, y - 2.6).line(x - 3.5, y, x + 3.5, y).line(x - 3.5, y + 2.6, x + 2, y + 2.6);
-    }
-  };
-  const left = [], main = [];
-  const shortCv = sections.some((row) => row.style === "heading" && row.value === "Role focus");
-  const sidebar = {
-    "Professional profile": "About me", Skills: "Skills", "Core expertise": "Core expertise", Languages: "Languages", "Work settings": "Work settings", "Learning priorities": "Learning priorities",
-  };
-  if (shortCv) {
-    if (!data.profile) sections.unshift(
-      { value: "Professional profile", style: "heading" },
-      { value: `Applicant seeking work as ${data.targetRole}. Interested in learning the employer's expectations for the role and developing the practical skills needed to take on its day-to-day duties.`, style: "body" },
-    );
-    const role = cvRole(data);
-    const settings = {
-      driver: "Roles of interest include local deliveries, scheduled collections and transport support. Vehicle category and route assignments would depend on the employer and the requirements of the post.",
-      school_teacher: "Roles of interest include school classroom teaching, supervised placements and learner support. The subject and grade level would depend on the vacancy.",
-    }[role.id] || "Open to roles where expectations are clearly set and new responsibilities can be developed through induction, practical work and feedback.";
-    const learning = {
-      driver: "Areas to develop include route planning, vehicle handover procedures and the correct paperwork for each job. Any training or checks required would depend on the vehicle and assignment.",
-      school_teacher: "Areas to develop include lesson planning, assessment and adapting classroom activities for different learning needs, following the school's curriculum and guidance.",
-    }[role.id] || "Areas to develop include the tools, procedures and service standards used in this role. Priorities would be set during induction based on the work assigned.";
-    sections.push({ value: "Work settings", style: "heading" }, { value: settings, style: "body" },
-      { value: "Learning priorities", style: "heading" }, { value: learning, style: "body" });
-  }
-  let target = main;
-  for (const row of sections) {
-    if (row.style === "heading") {
-      target = Object.hasOwn(sidebar, row.value) ? left : main;
-      target.push({ ...row, value: sidebar[row.value] || row.value });
-    } else target.push(row);
-  }
-  const contact = [
-    data.location, data.phone, data.email, data.links,
-    data.dateOfBirth && "Date of birth: " + data.dateOfBirth, data.idNumber && "ID / passport: " + data.idNumber,
-  ].filter(Boolean);
-  if (contact.length) {
-    const insertAt = left[0]?.value === "About me" ? 2 : 0;
-    left.splice(insertAt, 0, { style: "heading", value: "Contact" }, ...contact.map((value) => ({ style: "body", value })));
-  }
-  const header = (continued) => {
-    doc.setFillColor("#f5f5f4").rect(0, 0, pageWidth, pageHeight, "F");
-    let y = continued ? 31 : 43;
-    const size = continued ? 16 : 31;
-    doc.setFont(sans, "bold").setFontSize(size).setTextColor("#161616");
-    const name = (data.fullName || "Curriculum vitae").toUpperCase();
-    const wrapped = doc.splitTextToSize(name, right - margin);
-    for (const line of wrapped) {
-      doc.text(line, margin, y += size);
-      y += continued ? 2 : 7;
-    }
-    rule(margin, y += 6, right - margin);
-    doc.setFont(sans, "normal").setFontSize(11).setTextColor("#272727");
-    for (const line of doc.splitTextToSize((data.targetRole || "").toUpperCase(), (right - margin) * 0.88)) {
-      doc.text(line, margin, y += 16);
-    }
-    rule(margin, y += 11, right - margin);
-    return y + 14;
-  };
-  const pageStarts = [header(false)];
-  const wrap = (rows, width) => rows.map(({ value, style }) => {
-    const heading = style === "heading", bullet = style === "bullet";
-    const bold = heading || style === "entry";
-    const size = heading ? 12 : style === "detail" ? 10 : 11;
-    doc.setFont(sans, bold ? "bold" : "normal").setFontSize(size);
-    return {
-      value, style, heading, bullet, bold, size, gap: heading ? 21 : shortCv ? 16 : 14.5,
-      space: heading ? 15 : style === "entry" || style === "paragraph" ? 6 : 1,
-      lines: doc.splitTextToSize(heading ? value.toUpperCase() : value, width - (heading ? 23 : bullet ? 10 : 0)),
-    };
-  });
-  const columns = [
-    { x: margin, width: column, rows: left },
-    { x: margin + column + gutter, width: right - margin - column - gutter, rows: main },
-  ];
-  for (const { x, width, rows } of columns) {
-    let y = pageStarts[0], page = 1;
-    doc.setPage(page);
-    const nextPage = () => {
-      page++;
-      if (page > doc.getNumberOfPages()) { doc.addPage(); pageStarts.push(header(true)); }
-      else doc.setPage(page);
-      y = pageStarts[page - 1];
-    };
-    const wrapped = wrap(rows, width);
-    if (shortCv && x !== margin) {
-      const heightOf = (items) => items.reduce((sum, row) => sum + row.space + row.lines.length * row.gap, 0);
-      const induction = wrap([
-        { value: "Starting in the role", style: "entry" },
-        { value: "In the first weeks I would aim to understand the work schedule, learn whom to contact for guidance and become familiar with the way the organisation records completed work. I would ask for feedback on early assignments before taking on more responsibility.", style: "paragraph" },
-      ], width);
-      if (heightOf(wrapped) + heightOf(induction) < bottom - y - 12) wrapped.push(...induction);
-    }
-    // On a short page distribute spare room at section boundaries rather
-    // than increasing font size or inserting extra blank rows.
-    if (shortCv) {
-      const used = wrapped.reduce((sum, row) => sum + row.space + row.lines.length * row.gap, 0);
-      const headings = wrapped.filter((row) => row.heading);
-      const increase = Math.max(0, Math.min(x === margin ? 20 : 16, (bottom - y - used - 14) / Math.max(1, headings.length)));
-      for (const row of headings.slice(1)) row.space += increase;
-    }
-    for (const [i, row] of wrapped.entries()) {
-      const next = wrapped[i + 1];
-      const keep = (row.heading || row.style === "entry") && next && !next.heading ? next.space + next.gap : 0;
-      if (y + row.space + Math.min(2, row.lines.length) * row.gap + keep > bottom) nextPage();
-      y += row.space;
-      for (const [lineIndex, line] of row.lines.entries()) {
-        if (y + row.gap > bottom) nextPage();
-        doc.setFont(sans, row.bold ? "bold" : "normal").setFontSize(row.size).setTextColor(row.heading ? "#252525" : "#383838");
-        if (row.heading && !lineIndex) marker(row.value, x + 8, y + row.size - 3.5);
-        if (row.bullet && lineIndex === 0) doc.text("-", x, y + row.size, { charSpace: 0 });
-        doc.text(line, x + (row.heading ? 23 : row.bullet ? 10 : 0), y + row.size, { charSpace: 0 });
-        if (row.heading && lineIndex === row.lines.length - 1) rule(x, y + row.size + 5, width);
-        y += row.gap;
-      }
-    }
-  }
-  const pageCount = doc.getNumberOfPages();
-  if (pageCount > 1) for (let page = 1; page <= pageCount; page++) {
-    doc.setPage(page).setFont(sans, "normal").setFontSize(9).setTextColor("#505050");
-    doc.text(page + " / " + pageCount, right, bottom + 20, { align: "right" });
-  }
-  return Buffer.from(doc.output("arraybuffer"));
-}
-

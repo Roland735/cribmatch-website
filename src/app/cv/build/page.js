@@ -1,17 +1,19 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import TemplatePicker from "./TemplatePicker";
 import {
   CV_TEMPLATES, APPLICATION_TYPES, AWARDING_BODIES, EDUCATION_LEVELS, EDUCATION_STATUSES, EXPERIENCE_TYPES,
   LANGUAGE_PROFICIENCIES, PERSONAL_QUALITY_OPTIONS, TARGET_JOB_GROUPS, SKILL_LABELS, TASK_LABELS, getRoleConfig,
 } from "@/lib/cvBuilderConfig";
 
-const stageNames = ["Your goal", "Contact details", "Experience", "Education and training", "Skills and useful extras", "Check your details"];
+const steps = { template: 0, goal: 1, contact: 2, experience: 3, education: 4, skills: 5, review: 6, result: 7 };
+const stageNames = ["Choose your CV template", "Your goal", "Contact details", "Experience", "Education and training", "Skills and useful extras", "Check your details"];
 const emptyWork = () => ({ role: "", employer: "", startDate: "", endDate: "", current: false, tasks: [], otherTasks: "", achievement: "", achievementMode: "write_for_me" });
 const emptyEducation = () => ({ level: "", title: "", institution: "", status: "", awardingBody: "", startYear: "", endYear: "", subjects: "", results: "", coursework: "" });
 const emptyFacts = {
-  template: "elegant",
+  template: "",
   goal: { applicationType: "employment", targetRoleId: "other", targetRole: "", targetField: "", attachmentStartDate: "", attachmentDuration: "" },
   candidate: { fullName: "", phone: "", email: "", town: "", suburb: "", website: "" }, experienceTypes: [], workExperience: [emptyWork()], practicalTasks: [], education: [emptyEducation()],
   selectedSkills: [], otherSkills: [""], personalQualities: [], languages: [{ name: "", proficiency: "" }], availability: "", projects: [], volunteering: "", awards: "", references: "",
@@ -20,11 +22,19 @@ const emptyFacts = {
 
 export default function CvBuildPage() {
   const [facts, setFacts] = useState(emptyFacts);
-  const [stage, setStage] = useState(0);
+  const [stage, setStage] = useState(steps.template);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState(null);
   const [requestId, setRequestId] = useState("");
+  const previousStage = useRef(stage);
+  const heading = useRef(null);
+  useEffect(() => {
+    if (previousStage.current === stage) return;
+    previousStage.current = stage;
+    window.scrollTo(0, 0);
+    heading.current?.focus({ preventScroll: true });
+  }, [stage]);
   const roleConfig = useMemo(() => getRoleConfig(facts.goal.targetRoleId), [facts.goal.targetRoleId]);
   const update = (path, value) => setFacts((current) => {
     const next = structuredClone(current);
@@ -41,8 +51,9 @@ export default function CvBuildPage() {
   const setRole = (id) => setFacts((current) => ({ ...current, goal: { ...current.goal, targetRoleId: id, targetRole: id === "other" ? "" : getRoleConfig(id).title } }));
   const advance = () => {
     setError("");
-    if (stage === 0 && !facts.goal.targetRole.trim()) return setError("Enter the job or field you are applying for.");
-    if (stage === 1 && (!facts.candidate.fullName.trim() || !facts.candidate.phone.trim())) return setError("Add your full name and a contact number. Email is optional.");
+    if (stage === steps.template && !facts.template) return setError("Choose a template to continue.");
+    if (stage === steps.goal && !facts.goal.targetRole.trim()) return setError("Enter the job or field you are applying for.");
+    if (stage === steps.contact && (!facts.candidate.fullName.trim() || !facts.candidate.phone.trim())) return setError("Add your full name and a contact number. Email is optional.");
     if (stage < stageNames.length - 1) setStage(stage + 1);
   };
   const generate = async () => {
@@ -53,7 +64,7 @@ export default function CvBuildPage() {
       const response = await fetch("/api/cv/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ facts, requestId: stableRequestId }) });
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || "Could not create your CV draft.");
-      setResult(body); setStage(6);
+      setResult(body); setStage(steps.result);
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
   };
@@ -73,7 +84,7 @@ export default function CvBuildPage() {
     try {
       const response = await fetch(`/api/cv/version/${result.id}`, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: result.key }) });
       if (!response.ok) throw new Error("Could not delete this draft. Please try again.");
-      setResult(null); setFacts(emptyFacts); setStage(0); setRequestId("");
+      setResult(null); setFacts(emptyFacts); setStage(steps.template); setRequestId("");
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
   };
@@ -84,16 +95,23 @@ export default function CvBuildPage() {
   const checkList = (options, selected, onChange) => <div className="mt-3 grid gap-2 sm:grid-cols-2">{options.map(({ id, title }) => <label key={id} className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-white p-3 text-sm text-slate-800"><input type="checkbox" checked={selected.includes(id)} onChange={() => onChange(id)} className="mt-0.5 accent-emerald-700" />{title}</label>)}</div>;
   const input = (label, value, onChange, props = {}) => <label className={labelClass}>{label}<input className={fieldClass} value={value || ""} onChange={(e) => onChange(e.target.value)} {...props} /></label>;
   const select = (label, value, onChange, options) => <label className={labelClass}>{label}<select className={fieldClass} value={value || ""} onChange={(e) => onChange(e.target.value)}><option value="">Choose an option</option>{options.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label>;
-  const sectionCard = (title, children) => <section className="space-y-5 rounded-2xl border border-slate-200 bg-slate-50 p-5 sm:p-7"><h2 className="text-lg font-bold text-slate-900">{title}</h2>{children}</section>;
+  const sectionCard = (children) => <section className="space-y-5 rounded-2xl border border-slate-200 bg-slate-50 p-5 sm:p-7">{children}</section>;
 
   return <main className="min-h-screen bg-[#f5f7f6] px-4 py-8 text-slate-900 sm:px-6">
-    <div className="mx-auto max-w-3xl">
+    <div className={stage === steps.template ? "mx-auto max-w-6xl" : "mx-auto max-w-3xl"}>
       <Link href="/" className="text-sm font-semibold text-emerald-800">← CribMatch</Link>
-      <header className="mt-5"><p className="text-xs font-bold uppercase tracking-[.18em] text-emerald-800">Create your CV</p><h1 className="mt-2 text-3xl font-bold tracking-tight sm:text-4xl">A guided CV, built from your real experience.</h1><p className="mt-3 max-w-2xl text-slate-600">Answer a few short questions. Suggestions stay unticked until you confirm them. You can skip optional information and add more entries whenever needed.</p><Link href="/cv/preview" className="mt-3 inline-flex text-sm font-semibold text-emerald-800 underline">Preview a completed sample CV</Link></header>
-      {stage < 6 && <div className="mt-7" aria-label={`Stage ${stage + 1} of 6`}><div className="flex justify-between text-xs font-semibold text-slate-600"><span>Stage {stage + 1} of 6</span><span>{stageNames[stage]}</span></div><div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-emerald-700 transition-all" style={{ width: `${((stage + 1) / 6) * 100}%` }} /></div></div>}
+      <header className="mt-5">
+        <h1 ref={heading} tabIndex={-1} className="text-3xl font-bold tracking-tight outline-none sm:text-4xl">{stageNames[stage] || "Your CV"}</h1>
+      </header>
+      {stage < steps.result && <div className="mt-6" aria-label={`Step ${stage + 1} of ${stageNames.length}`}>
+        <div className="flex justify-between text-xs font-semibold text-slate-600">
+          <span>Step {stage + 1} of {stageNames.length}</span>
+        </div>
+        <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-emerald-700 transition-all" style={{ width: `${((stage + 1) / stageNames.length) * 100}%` }} /></div>
+      </div>}
       <div className="mt-6 space-y-5">
-        {stage === 0 && <>{sectionCard(stageNames[stage], <>
-          {select("CV design", facts.template, (v) => update(["template"], v), CV_TEMPLATES)}
+        {stage === steps.template && <TemplatePicker selected={facts.template} onSelect={(id) => { update(["template"], id); setError(""); }} />}
+        {stage === steps.goal && <>{sectionCard(<>
           {select("What are you preparing your CV for?", facts.goal.applicationType, (value) => update(["goal", "applicationType"], value), APPLICATION_TYPES)}
           <label className={labelClass}>What job or field are you applying for?
             <select className={fieldClass} value={facts.goal.targetRoleId} onChange={(event) => setRole(event.target.value)}>
@@ -108,7 +126,7 @@ export default function CvBuildPage() {
           <p className="text-sm font-semibold">Which kinds of experience have you had? <span className="font-normal text-slate-500">Select all that apply.</span></p>{checkList(EXPERIENCE_TYPES, facts.experienceTypes, (id) => toggle(["experienceTypes"], id))}
         </>)}</>}
 
-        {stage === 1 && sectionCard(stageNames[stage], <>
+        {stage === steps.contact && sectionCard(<>
           {input("Full name", facts.candidate.fullName, (value) => update(["candidate", "fullName"], value), { required: true, autoComplete: "name" })}
           <div className="grid gap-4 sm:grid-cols-2">{input("Phone number", facts.candidate.phone, (value) => update(["candidate", "phone"], value), { required: true, type: "tel", autoComplete: "tel" })}{input("Email address (optional)", facts.candidate.email, (value) => update(["candidate", "email"], value), { type: "email", autoComplete: "email" })}</div>
           <div className="grid gap-4 sm:grid-cols-2">{input("Town or city (optional)", facts.candidate.town, (value) => update(["candidate", "town"], value), { autoComplete: "address-level2" })}{input("Suburb (optional)", facts.candidate.suburb, (value) => update(["candidate", "suburb"], value))}</div>
@@ -118,7 +136,7 @@ export default function CvBuildPage() {
           <p className="text-sm text-slate-600">Date of birth and national ID are not requested. Add them only if a specific employer requires them.</p>
         </>)}
 
-        {stage === 2 && <>{sectionCard(stageNames[stage], <>
+        {stage === steps.experience && <>{sectionCard(<>
           <p className="text-sm text-slate-600">{facts.goal.targetRoleId === "school_teacher" ? "Include the school, subjects and grades or forms for each teaching role. Describe teaching practice as a placement." : "Describe work or activities you actually did."}</p>
           {facts.workExperience.map((item, index) => <div key={index} className="space-y-4 rounded-xl border border-slate-200 bg-white p-4">
             <div className="flex items-center justify-between"><h3 className="font-semibold">Work or practical experience {index + 1}</h3>{facts.workExperience.length > 1 && <button type="button" onClick={() => update(["workExperience"], facts.workExperience.filter((_, i) => i !== index))} className="text-sm text-red-700">Remove</button>}</div>
@@ -138,7 +156,7 @@ export default function CvBuildPage() {
         </>)}
         {sectionCard("Practical abilities (optional)", <><p className="text-sm text-slate-600">If you have no work history, select tasks you can confidently do. These appear as Practical Skills, not work experience.</p>{checkList(roleConfig.tasks.map((id) => ({ id, title: TASK_LABELS[id] || id })), facts.practicalTasks, (id) => toggle(["practicalTasks"], id))}{input("Practical experience or teaching placement", facts.practicalActivity, (v) => update(["practicalActivity"], v))}</>)}</>}
 
-        {stage === 3 && sectionCard(stageNames[stage], <>
+        {stage === steps.education && sectionCard(<>
           <p className="text-sm text-slate-600">List what you actually studied. Incomplete and current studies are welcome. Do not enter results you have not received.</p>
           {facts.education.map((item, index) => <div key={index} className="space-y-4 rounded-xl border border-slate-200 bg-white p-4">
             <div className="flex items-center justify-between"><h3 className="font-semibold">Education or training {index + 1}</h3>{facts.education.length > 1 && <button type="button" onClick={() => update(["education"], facts.education.filter((_, i) => i !== index))} className="text-sm text-red-700">Remove</button>}</div>
@@ -152,7 +170,7 @@ export default function CvBuildPage() {
           <button type="button" onClick={() => add("education", emptyEducation)} className="rounded-lg border border-emerald-800 px-4 py-2 text-sm font-semibold text-emerald-900">＋ Add education or training</button>
         </>)}
 
-        {stage === 4 && <>{sectionCard(stageNames[stage], <>
+        {stage === steps.skills && <>{sectionCard(<>
           <p className="text-sm font-semibold">Suggested skills for {facts.goal.targetRole || roleConfig.title} <span className="font-normal text-slate-500">(all start unticked)</span></p>
           {checkList(roleConfig.skills.map((id) => ({ id, title: SKILL_LABELS[id] || id })), facts.selectedSkills, (id) => toggle(["selectedSkills"], id))}
           <div className="space-y-3"><p className="text-sm font-semibold">Add another skill (optional)</p>{facts.otherSkills.map((skill, index) => <div key={index} className="flex gap-3">{input(`Additional skill ${index + 1}`, skill, (v) => update(["otherSkills", index], v), { placeholder: "One skill per entry" })}{facts.otherSkills.length > 1 && <button type="button" onClick={() => update(["otherSkills"], facts.otherSkills.filter((_, i) => i !== index))} className="mt-7 text-sm text-red-700">Remove</button>}</div>)}<button type="button" onClick={() => update(["otherSkills"], [...facts.otherSkills, ""])} className="rounded-lg border border-emerald-800 px-4 py-2 text-sm font-semibold text-emerald-900">＋ Add another skill</button></div>
@@ -173,25 +191,33 @@ export default function CvBuildPage() {
           <label className="flex items-start gap-3 rounded-xl bg-amber-50 p-4 text-sm text-slate-800"><input type="checkbox" checked={facts.writingPreferences.aiConsent} onChange={(e) => update(["writingPreferences", "aiConsent"], e.target.checked)} className="mt-1 accent-emerald-700" /><span><strong>Optional AI wording help.</strong> If selected, CribMatch sends limited professional CV details (such as target role and confirmed duties) to Google Gemini to improve wording. Contact and identity details are excluded. If AI is unavailable, a template is used. Leave unticked to use the template only.</span></label>
         </> )}</>}
 
-        {stage === 5 && sectionCard(stageNames[stage], <>
+        {stage === steps.review && sectionCard(<>
           <p className="text-sm text-slate-600">Check your information. Nothing has been assumed; only confirmed task and skill selections are included.</p>
-          <dl className="grid gap-4 sm:grid-cols-2">{[["Applying for", facts.goal.targetRole], ["Application type", APPLICATION_TYPES.find((x) => x.id === facts.goal.applicationType)?.title], ["Name", facts.candidate.fullName], ["Phone", facts.candidate.phone], ["Email", facts.candidate.email || "Not provided"], ["Experience entries", String(facts.workExperience.filter((item) => item.role || item.employer || item.tasks.length).length)], ["Education entries", String(facts.education.filter((item) => item.title || item.level || item.institution).length)], ["Confirmed skills", [...facts.selectedSkills.map((id) => SKILL_LABELS[id] || id), ...facts.otherSkills.filter(Boolean)].join(", ") || "None selected"]].map(([key, value]) => <div key={key} className="rounded-xl bg-white p-4"><dt className="text-xs font-bold uppercase tracking-wide text-slate-500">{key}</dt><dd className="mt-1 break-words text-sm">{value}</dd></div>)}</dl>
+          <dl className="grid gap-4 sm:grid-cols-2">{[["Template", CV_TEMPLATES.find(({ id }) => id === facts.template)?.title], ["Applying for", facts.goal.targetRole], ["Application type", APPLICATION_TYPES.find((x) => x.id === facts.goal.applicationType)?.title], ["Name", facts.candidate.fullName], ["Phone", facts.candidate.phone], ["Email", facts.candidate.email || "Not provided"], ["Experience entries", String(facts.workExperience.filter((item) => item.role || item.employer || item.tasks.length).length)], ["Education entries", String(facts.education.filter((item) => item.title || item.level || item.institution).length)], ["Confirmed skills", [...facts.selectedSkills.map((id) => SKILL_LABELS[id] || id), ...facts.otherSkills.filter(Boolean)].join(", ") || "None selected"]].map(([key, value]) => <div key={key} className="rounded-xl bg-white p-4"><dt className="text-xs font-bold uppercase tracking-wide text-slate-500">{key}</dt><dd className="mt-1 break-words text-sm">{value}</dd></div>)}</dl>
           <p className="rounded-xl bg-emerald-50 p-4 text-sm text-emerald-950">Review your details before creating your CV. The next screen will show how to download it.</p>
         </>)}
-        {stage === 6 && result?.priceCents && <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6">
+        {stage === steps.result && Boolean(result?.priceCents) && <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6">
           <h2 className="text-2xl font-bold">Your CV is ready</h2>
           <p>Pay USD {(result.priceCents / 100).toFixed(2)} with Paynow to download your PDF.</p>
           <div className="flex flex-wrap gap-4">
             <Link href={checkoutHref} className="rounded-full bg-emerald-800 px-5 py-3 font-semibold text-white">Continue to payment</Link>
-            <button type="button" onClick={() => { setResult(null); setStage(1); setRequestId(""); }} className="rounded-full border border-slate-300 px-5 py-3 font-semibold">Edit details</button>
+            <button type="button" onClick={() => { setResult(null); setStage(steps.contact); setRequestId(""); }} className="rounded-full border border-slate-300 px-5 py-3 font-semibold">Edit details</button>
             <button type="button" disabled={busy} onClick={deleteDraft} className="rounded-full border border-red-300 px-5 py-3 font-semibold text-red-800">Delete saved CV</button>
           </div>
         </section>}
-        {stage === 6 && result && !result.priceCents && <section className="space-y-5 rounded-2xl border border-emerald-200 bg-white p-5 shadow-sm sm:p-7"><p className="text-xs font-bold uppercase tracking-[.18em] text-emerald-800">Draft ready</p><h2 className="text-2xl font-bold">Review your CV</h2><p className="text-slate-600">Download and check every detail. Approval confirms this exact version.</p><div className="flex flex-wrap gap-3"><a href={downloadHref} download className="rounded-full bg-emerald-800 px-5 py-3 text-sm font-bold text-white">Download PDF</a>{!result.approved ? <button type="button" disabled={busy} onClick={approve} className="rounded-full border border-emerald-800 px-5 py-3 text-sm font-bold text-emerald-900">Looks correct</button> : <span className="rounded-full bg-emerald-50 px-5 py-3 text-sm font-bold text-emerald-900">Approved</span>}<button type="button" onClick={() => { setResult(null); setStage(1); setRequestId(""); }} className="rounded-full border border-slate-300 px-5 py-3 text-sm font-semibold">Edit details</button><button type="button" onClick={() => { setResult(null); setStage(0); setRequestId(""); }} className="rounded-full border border-slate-300 px-5 py-3 text-sm font-semibold">Tailor to another job</button><button type="button" disabled={busy} onClick={deleteDraft} className="rounded-full border border-red-300 px-5 py-3 text-sm font-semibold text-red-800">Delete saved CV</button></div><iframe title="CV PDF preview" src={downloadHref} className="h-[70vh] w-full rounded-xl border border-slate-200" /></section>}
+        {stage === steps.result && result && !result.priceCents && <section className="space-y-5 rounded-2xl border border-emerald-200 bg-white p-5 shadow-sm sm:p-7"><p className="text-xs font-bold uppercase tracking-[.18em] text-emerald-800">Draft ready</p><h2 className="text-2xl font-bold">Review your CV</h2><p className="text-slate-600">Download and check every detail. Approval confirms this exact version.</p><div className="flex flex-wrap gap-3"><a href={downloadHref} download className="rounded-full bg-emerald-800 px-5 py-3 text-sm font-bold text-white">Download PDF</a>{!result.approved ? <button type="button" disabled={busy} onClick={approve} className="rounded-full border border-emerald-800 px-5 py-3 text-sm font-bold text-emerald-900">Looks correct</button> : <span className="rounded-full bg-emerald-50 px-5 py-3 text-sm font-bold text-emerald-900">Approved</span>}<button type="button" onClick={() => { setResult(null); setStage(steps.contact); setRequestId(""); }} className="rounded-full border border-slate-300 px-5 py-3 text-sm font-semibold">Edit details</button><button type="button" onClick={() => { setResult(null); setStage(steps.goal); setRequestId(""); }} className="rounded-full border border-slate-300 px-5 py-3 text-sm font-semibold">Tailor to another job</button><button type="button" disabled={busy} onClick={deleteDraft} className="rounded-full border border-red-300 px-5 py-3 text-sm font-semibold text-red-800">Delete saved CV</button></div><iframe title="CV PDF preview" src={downloadHref} className="h-[70vh] w-full rounded-xl border border-slate-200" /></section>}
       </div>
       {error && <p role="alert" className="mt-4 rounded-xl bg-red-50 p-4 text-sm text-red-800">{error}</p>}
-      {stage < 5 && <div className="mt-6 flex justify-between"><button type="button" disabled={stage === 0} onClick={() => { setError(""); setStage(stage - 1); }} className="rounded-full border border-slate-300 px-5 py-3 text-sm font-semibold disabled:opacity-40">Back</button><div className="flex gap-3">{stage >= 2 && <button type="button" onClick={() => { setError(""); setStage(stage + 1); }} className="rounded-full px-4 py-3 text-sm font-semibold text-slate-600">Skip optional details</button>}<button type="button" onClick={advance} className="rounded-full bg-emerald-800 px-6 py-3 text-sm font-bold text-white">Continue</button></div></div>}
-      {stage === 5 && <div className="mt-6 flex justify-between"><button type="button" onClick={() => setStage(4)} className="rounded-full border border-slate-300 px-5 py-3 text-sm font-semibold">Back</button><button type="button" onClick={generate} disabled={busy} className="rounded-full bg-emerald-800 px-6 py-3 text-sm font-bold text-white disabled:opacity-50">{busy ? "Preparing draft…" : "Create draft CV"}</button></div>}
+      {stage < steps.review && <div className="mt-6 flex flex-wrap justify-between gap-3">
+        {stage !== steps.template
+          ? <button type="button" onClick={() => { setError(""); setStage(stage - 1); }} className="rounded-full border border-slate-300 px-5 py-3 text-sm font-semibold">Back</button>
+          : <span />}
+        <div className="flex flex-wrap gap-3">
+          {stage >= steps.experience && <button type="button" onClick={() => { setError(""); setStage(stage + 1); }} className="rounded-full px-4 py-3 text-sm font-semibold text-slate-600">Skip optional details</button>}
+          <button type="button" onClick={advance} className="rounded-full bg-emerald-800 px-6 py-3 text-sm font-bold text-white">{stage === steps.template ? "Use this template" : "Continue"}</button>
+        </div>
+      </div>}
+      {stage === steps.review && <div className="mt-6 flex justify-between"><button type="button" onClick={() => setStage(steps.skills)} className="rounded-full border border-slate-300 px-5 py-3 text-sm font-semibold">Back</button><button type="button" onClick={generate} disabled={busy} className="rounded-full bg-emerald-800 px-6 py-3 text-sm font-bold text-white disabled:opacity-50">{busy ? "Preparing draft…" : "Create draft CV"}</button></div>}
       <p className="mt-8 text-xs leading-5 text-slate-500">Your CV data is used to create and deliver your document. Send DELETE on WhatsApp to remove WhatsApp test data. Website CV drafts expire after 30 days.</p>
     </div>
   </main>;

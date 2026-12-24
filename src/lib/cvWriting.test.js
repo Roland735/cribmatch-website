@@ -133,7 +133,7 @@ describe("CV facts and wording", () => {
       expect(pdf.numPages).toBeGreaterThan(1);
       const first = await (await pdf.getPage(1)).getTextContent();
       const text = first.items.map((item) => item.str).join(" ");
-      expect(text).toContain("ALEX ṊDHLOVU");
+      expect(text).toContain("Alex Ṋdhlovu");
       expect(text).toContain("2022");
       expect(text).not.toContain("NaN");
     } finally {

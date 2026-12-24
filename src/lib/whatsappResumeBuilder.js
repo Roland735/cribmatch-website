@@ -3,7 +3,7 @@ import clientPromise from "@/lib/mongodb";
 import { candidateFactsFromFlowPayload, candidateFactsToPdfData, editCvActivity, generatedWording, writeCvParagraph, normalizeCandidatePhone, writeCandidateCv } from "@/lib/cvWriting";
 
 import { buildCvPdf } from "@/lib/cvPdf";
-import { CV_FLOW_V3_JSON } from "@/lib/cvWhatsAppFlowV3";
+import CV_FLOW_V4_JSON from "../../cribmatch-full-cv-builder-v4.flow.json";
 import { getCvPriceCents } from "@/lib/cvPricing";
 import { cvPdfBytes } from "@/lib/cvVersionAccess";
 import { cvBaseUrl, cvCheckoutPath, cvPaymentUnlocks, refreshCvPayment, startCvPayment } from "@/lib/cvPayments";
@@ -14,6 +14,7 @@ const GRAPH_VERSION = "v24.0";
 const MAX_ANSWER_LENGTH = 1800;
 const FLOW_NAME = "CribMatch Full CV Builder";
 const EXPANDED_FLOW_NAME = FLOW_NAME + " V3";
+const TEMPLATE_FLOW_NAME = FLOW_NAME + " V4";
 let cachedFlow = null;
 const CV_SECTIONS = [
   {
@@ -303,13 +304,14 @@ function sendCvNextActions(db, to) {
 }
 
 async function getOrCreateFlow() {
+  const templateFlowId = String(process.env.WHATSAPP_CV_FLOW_V4_ID || "").trim();
+  if (templateFlowId) return { id: templateFlowId, screen: "TEMPLATE" };
   const expandedId = String(process.env.WHATSAPP_CV_FLOW_V3_ID || "").trim();
-  if (expandedId) return { id: expandedId, screen: "GOAL" };
   if (cachedFlow) return cachedFlow;
   const legacyId = String(process.env.WHATSAPP_CV_FLOW_ID || "").trim();
   const wabaId = process.env.WHATSAPP_BUSINESS_ACCOUNT_ID;
   if (!wabaId) {
-    if (legacyId) return { id: legacyId, screen: "GOAL" };
+    if (expandedId || legacyId) return { id: expandedId || legacyId, screen: "GOAL" };
     throw new Error("WHATSAPP_BUSINESS_ACCOUNT_ID is not configured");
   }
 
@@ -318,11 +320,13 @@ async function getOrCreateFlow() {
     const query = new URLSearchParams({ fields: "id,name,status", limit: "100" });
     const existing = await graphRequest(`${wabaId}/flows?${query.toString()}`, { method: "GET" });
     published = (existing.data || []).filter((flow) => flow.status === "PUBLISHED");
-    const expanded = published.find((flow) => flow.name === EXPANDED_FLOW_NAME);
-    cachedFlow = { id: String(expanded?.id || await publishCvFlow(wabaId, EXPANDED_FLOW_NAME, CV_FLOW_V3_JSON)), screen: "GOAL" };
+    const withTemplates = published.find((flow) => flow.name === TEMPLATE_FLOW_NAME);
+    cachedFlow = { id: String(withTemplates?.id || await publishCvFlow(wabaId, TEMPLATE_FLOW_NAME, CV_FLOW_V4_JSON)), screen: "TEMPLATE" };
     return cachedFlow;
   } catch {
-    console.error("[cribmatch-cv-whatsapp] Could not publish expanded CV flow");
+    console.error("[cribmatch-cv-whatsapp] Could not publish CV flow with template selection");
+    const expanded = expandedId || published.find((flow) => flow.name === EXPANDED_FLOW_NAME)?.id;
+    if (expanded) return { id: String(expanded), screen: "GOAL" };
     if (legacyId) return { id: legacyId, screen: "GOAL" };
     const legacy = published.find((flow) => flow.name === FLOW_NAME);
     return { id: String(legacy?.id || await publishCvFlow(wabaId, FLOW_NAME, FLOW_JSON)), screen: "CONTACT" };
@@ -336,7 +340,7 @@ async function publishCvFlow(wabaId, name, json) {
   form.append("flow_json", JSON.stringify(json));
   form.append("publish", "true");
   const created = await graphRequest(`${wabaId}/flows`, { method: "POST", body: form });
-  if (!created.id) throw new Error("Meta did not return a WhatsApp Flow ID");
+  if (!created.id || created.validation_errors?.length) throw new Error("Meta did not publish the WhatsApp Flow");
   return String(created.id);
 }
 
@@ -346,7 +350,9 @@ async function sendCvFlow(db, to) {
     type: "interactive",
     interactive: {
       type: "flow",
-      body: { text: "Complete the form to create your CV. You’ll see any charge before checkout." },
+      body: { text: screen === "TEMPLATE"
+        ? "Choose your CV template, then add your details. You’ll see any charge before checkout."
+        : "Complete the form to create your CV. You’ll see any charge before checkout." },
       action: { name: "flow", parameters: { flow_message_version: "3", flow_id: id, flow_cta: "Build my CV", flow_action: "navigate", flow_action_payload: { screen } } },
     },
   });
@@ -522,10 +528,7 @@ async function deliverCv(db, { data, structuredFacts, from, inboundMessageId }) 
 }
 
 async function generateWhatsAppPdf(db, version, facts) {
-  const data = {
-    ...(facts.candidate && facts.goal ? await writeCandidateCv(facts) : facts),
-    template: "elegant",
-  };
+  const data = facts.candidate && facts.goal ? await writeCandidateCv(facts) : facts;
   const pdf = buildCvPdf(data);
   const now = new Date();
   await db.collection("cv_versions").updateOne({ _id: version._id }, { $set: { pdf, status: "draft", generatedAt: now } });

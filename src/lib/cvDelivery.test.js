@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { CV_FLOW_V2_JSON } from "./cvWhatsAppFlowV2";
 import { CV_FLOW_V3_JSON } from "./cvWhatsAppFlowV3";
-import { ROLE_LIBRARY, SKILL_LABELS, TARGET_JOB_GROUPS, TASK_LABELS } from "./cvBuilderConfig";
+import CV_FLOW_V4_JSON from "../../cribmatch-full-cv-builder-v4.flow.json";
+import { makeCvWhatsAppFlowV4 } from "./cvWhatsAppFlowV4";
+import { CV_TEMPLATES, ROLE_LIBRARY, SKILL_LABELS, TARGET_JOB_GROUPS, TASK_LABELS } from "./cvBuilderConfig";
 import { buildCvPdf } from "./cvPdf";
 import { cleanCandidateFacts, candidateFactsFromFlowPayload, writeCandidateCv } from "./cvWriting";
 
@@ -46,8 +48,8 @@ const student = {
 };
 
 // Replay the exported navigation payloads rather than injecting the final facts directly.
-function completeForm(answers) {
-  let screen = CV_FLOW_V2_JSON.screens[0];
+function completeForm(answers, flow = CV_FLOW_V2_JSON) {
+  let screen = flow.screens[0];
   let data = {};
   while (screen) {
     const components = screen.layout.children[0].children;
@@ -68,12 +70,12 @@ function completeForm(answers) {
     }
     if (action.name === "complete") return payload;
     data = payload;
-    screen = CV_FLOW_V2_JSON.screens.find((s) => s.id === action.next.name);
+    screen = flow.screens.find((s) => s.id === action.next.name);
   }
   throw Error("Flow never submitted");
 }
 
-async function readPdf(bytes, sample) {
+async function readPdf(bytes, sample, sidebar) {
   if (process.env.CV_REVIEW_DIR) writeFileSync(join(process.env.CV_REVIEW_DIR, sample + ".pdf"), bytes);
   const pdf = await getDocument({ data: Uint8Array.from(bytes), useSystemFonts: true }).promise;
   const pages = [];
@@ -83,10 +85,23 @@ async function readPdf(bytes, sample) {
       expect(page.view[2]).toBeCloseTo(595.28, 1);
       expect(page.view[3]).toBeCloseTo(841.89, 1);
       const content = await page.getTextContent();
-      for (const item of content.items.filter((item) => item.str?.trim())) {
+      const visible = content.items.filter((item) => item.str?.trim());
+      for (const item of visible) {
         expect(item.transform[4]).toBeGreaterThan(35);
         expect(item.transform[4] + item.width).toBeLessThan(560);
         expect(item.transform[5]).toBeGreaterThan(24);
+      }
+      if (i === 1 && sidebar) {
+        const contact = visible.find((item) => item.str === "CONTACT");
+        const profile = visible.find((item) => item.str.toLowerCase() === "professional profile");
+        expect(contact).toBeDefined();
+        expect(profile).toBeDefined();
+        const offset = contact.transform[4] - profile.transform[4];
+        expect(sidebar === "left" ? -offset : offset).toBeGreaterThan(140);
+      }
+      if (i > 1) {
+        const bodyBaselines = visible.map((item) => page.view[3] - item.transform[5]).filter((y) => y >= 72 && y <= 780);
+        expect(Math.min(...bodyBaselines)).toBeLessThan(116);
       }
       pages.push(content.items.map((item) => item.str).join(" ").replace(/\s+/g, " "));
     }
@@ -101,6 +116,7 @@ beforeEach(() => {
   vi.stubEnv("WHATSAPP_BUSINESS_ACCOUNT_ID", "456");
   vi.stubEnv("WHATSAPP_CV_FLOW_ID", "");
   vi.stubEnv("WHATSAPP_CV_FLOW_V3_ID", "");
+  vi.stubEnv("WHATSAPP_CV_FLOW_V4_ID", "");
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
@@ -231,6 +247,19 @@ describe("WhatsApp CV delivery", () => {
     expect(TARGET_JOB_GROUPS.flatMap(({ roles }) => roles.map(({ id }) => id)).sort()).toEqual(jobs.filter((id) => id !== "other"));
     expect(ROLE_LIBRARY.every(({ tasks, skills }) => tasks.every((id) => TASK_LABELS[id]) && skills.every((id) => SKILL_LABELS[id]))).toBe(true);
   });
+  it("requires the same five templates as the website before the WhatsApp goal screen", () => {
+    expect(CV_FLOW_V4_JSON).toEqual(makeCvWhatsAppFlowV4((id) => readFileSync("public/cv-templates/" + id + ".jpg", "base64")));
+    const [picker, goal] = CV_FLOW_V4_JSON.screens;
+    expect([picker.id, goal.id]).toEqual(["TEMPLATE", "GOAL"]);
+    const choice = picker.layout.children[0].children.find(({ name }) => name === "template");
+    expect(choice.required).toBe(true);
+    expect(choice["data-source"].map(({ id }) => id)).toEqual(CV_TEMPLATES.map(({ id }) => id));
+    for (const option of choice["data-source"]) {
+      expect(Buffer.from(option.image, "base64").length).toBeLessThan(100000);
+      const answers = completeForm({ ...teacher, template: option.id }, CV_FLOW_V4_JSON);
+      expect(candidateFactsFromFlowPayload(answers).template).toBe(option.id);
+    }
+  });
   it("sends a driver CV when the form is submitted without asking for extra text", async () => {
     storage();
     const messages = [];
@@ -306,8 +335,8 @@ describe("WhatsApp CV delivery", () => {
       expect(url).toContain("graph.facebook.com");
       if (url.includes("/flows?")) return Response.json({ data: [] });
       if (url.endsWith("/flows")) {
-        expect(init.body.get("name")).toBe("CribMatch Full CV Builder V3");
-        expect(JSON.parse(init.body.get("flow_json")).screens[0].id).toBe("GOAL");
+        expect(init.body.get("name")).toBe("CribMatch Full CV Builder V4");
+        expect(JSON.parse(init.body.get("flow_json")).screens[0].id).toBe("TEMPLATE");
         return Response.json({ id: "published_flow" });
       }
       if (url.endsWith("/media")) {
@@ -320,9 +349,9 @@ describe("WhatsApp CV delivery", () => {
       return Response.json({ messages: [{ id: "message" }] });
     }));
     expect(await handleResumeWhatsAppWebhook(webhook({ id: "start", text: { body: "START" } }))).toEqual({ processed: 1 });
-    expect(messages[0].interactive.action.parameters.flow_action_payload.screen).toBe("GOAL");
-    expect(messages[0].interactive.body.text).toBe("Complete the form to create your CV. You’ll see any charge before checkout.");
-    const submitted = name === "legacy" ? answers : completeForm(answers);
+    expect(messages[0].interactive.action.parameters.flow_action_payload.screen).toBe("TEMPLATE");
+    expect(messages[0].interactive.body.text).toContain("Choose your CV template");
+    const submitted = name === "legacy" ? answers : completeForm(answers, CV_FLOW_V4_JSON);
     expect(await handleResumeWhatsAppWebhook(webhook({ id: "complete", interactive: { nfm_reply: { response_json: JSON.stringify(submitted) } } }))).toEqual({ processed: 1 });
     expect(messages.find((msg) => msg.type === "document")).toMatchObject({ to: "263770000000", document: { id: "cv_media" } });
     const text = (await readPdf(uploaded, name)).join(" ");
@@ -341,6 +370,8 @@ describe("WhatsApp CV delivery", () => {
     }
     if (name !== "legacy") {
       expect(rows.cv_versions[0].pdf).toEqual(uploaded);
+      expect(rows.cv_candidate_facts[0].facts.template).toBe(answers.template);
+      if (answers.template === "classic") expect(uploaded.includes(Buffer.from("Noto#20Serif"))).toBe(true);
       expect(rows.cv_generated_wording[0].provider).toBe("template");
     }
   });
@@ -384,7 +415,17 @@ describe("web PDFs and grounded writing", () => {
     expect(text).toMatch(/industrial attachment in Records management.*Education.*Example College.*expected 2027.*Document classification.*Archive index.*Created a subject index/i);
     for (const value of ["2027-01-04", "Six months", "Introductory cataloguing", "Spreadsheets", "Organised class files", "Helped at a library"]) expect(text).toContain(value);
   });
-  it.each(["classic", "elegant", "modern", "compact"])("retains every numbered duty in the %s design across page breaks", async (template) => {
+  it.each(CV_TEMPLATES.map(({ id }) => id))("previews the %s design using the public PDF route", async (template) => {
+    const response = previewCv(new Request("http://localhost/api/cv/preview?template=" + template));
+    expect(response.headers.get("Content-Disposition")).toContain("CribMatch-Sample-" + template);
+    const sidebar = { elegant: "left", stylish: "right" }[template];
+    const pages = await readPdf(Buffer.from(await response.arrayBuffer()), "template-" + template, sidebar);
+    const text = pages.join(" ");
+    expect(text).toContain("Tariro Nyamunda");
+    expect(text).toContain("Mathematics teacher");
+    expect(pages.find((page) => page.includes("Form 3 revision pack"))).toContain("Created a set of worked examples");
+  });
+  it.each(CV_TEMPLATES.map(({ id }) => id))("retains every numbered duty in the %s design across page breaks", async (template) => {
     const facts = cleanCandidateFacts({
       candidate: { fullName: "Rudo Moyo" }, goal: { targetRoleId: "school_teacher" },
       workExperience: Array.from({ length: 5 }, (_, job) => ({
